@@ -62,8 +62,8 @@ CDN token-auth signed URLs** (component `local_objectfs_cdntoken`):
 To activate, set Moodle's `alternative_file_system_class` (and ObjectFS's
 `filesystem`) to `\local_objectfs_cdntoken\file_system`, and enable presigned
 redirects (`enablepresignedurls=1`). In this repo's Helm chart that's all driven
-by the `objectfs.cdn.*` values — see `charts/values.yaml` and
-`examples/huawei-cce/`.
+by setting `objectfs.delivery.method: tokena` (+ `objectfs.delivery.tokena.*`) —
+see `charts/values.yaml` and `examples/huawei-cce/`.
 
 ## CDN-side requirements (any provider)
 

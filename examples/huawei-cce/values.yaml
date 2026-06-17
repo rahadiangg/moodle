@@ -9,12 +9,11 @@
 # =============================================================================
 
 image:
-  # Huawei SWR registry path of your built image.
-  repository: swr.ap-southeast-4.myhuaweicloud.com/REPLACE_ORG/moodle-objectfs
-  # The "-cdntoken" variant (built with --build-arg INCLUDE_CDN_PLUGIN=true) is
-  # REQUIRED because objectfs.cdn.enabled is true below. Use the plain tag
-  # (e.g. "4.5.11-5") if you set objectfs.cdn.enabled: false.
-  tag: "4.5.11-5-cdntoken"
+  # Huawei SWR registry path of your built image (mirror of docker.io/rahadiangg/moodle
+  # or your own build). The CDN signer is baked into every image, so no special
+  # variant is needed even though delivery.method is tokena below.
+  repository: swr.ap-southeast-4.myhuaweicloud.com/REPLACE_ORG/moodle
+  tag: "4.5.11-r0"
   pullSecrets: [default-secret]        # CCE auto-injects 'default-secret' for SWR pulls
 
 site:
@@ -70,20 +69,19 @@ objectfs:
   region: "ap-southeast-4"
   endpoint: "https://obs.ap-southeast-4.myhuaweicloud.com"
   sizeThreshold: 1048576
-  presignedUrls:
-    enabled: true
-    minFileSize: 0                       # 0 so documents (PDF/Word/Excel) also go via CDN
-    whitelist: "*"                       # all file types eligible for CDN redirect
   # Deliver files through Huawei Cloud CDN (Token Auth Method A) in front of the
-  # PRIVATE OBS bucket. Requires the "-cdntoken" image (set above) and CDN-side
+  # PRIVATE OBS bucket. The signer ships in every image; you only need CDN-side
   # config (see README). Signing key goes in the moodle-secrets Secret as
   # 'cdn-signing-key'. validity MUST equal the CDN-configured token validity.
-  cdn:
-    enabled: true
-    domain: "REPLACE_CDN_DOMAIN"         # e.g. cdn.moodle.example.com
-    validity: 1800
-    algorithm: "sha256"                  # MUST match the CDN "Encryption Algorithm" (SHA256 recommended)
-    # signingMethod/authParam/scheme/uid use chart defaults (tokenA/auth_key/https/0)
+  delivery:
+    method: tokena
+    minFileSize: 0                       # 0 so documents (PDF/Word/Excel) also go via CDN
+    whitelist: "*"                       # all file types eligible for CDN redirect
+    tokena:
+      domain: "REPLACE_CDN_DOMAIN"       # e.g. cdn.moodle.example.com
+      validity: 1800
+      algorithm: "sha256"                # MUST match the CDN "Encryption Algorithm" (SHA256 recommended)
+      # authParam/scheme/uid use chart defaults (auth_key/https/0)
 
 # Shared moodledata on SFS Turbo (RWX).
 # NOTE: the default 'csi-sfsturbo' StorageClass CANNOT dynamically create a new
@@ -103,7 +101,9 @@ ingress:
     kubernetes.io/elb.class: "performance"      # union | performance (dedicated at scale)
     kubernetes.io/elb.id: "REPLACE_ELB_ID"      # existing ELB id
     kubernetes.io/elb.health-check-flag: "on"
-    kubernetes.io/elb.health-check-option: '{"protocol":"HTTP","path":"/fpm-ping"}'
+    # /fpm-ping is 127.0.0.1-only (nginx denies it to the ELB), so health-check it
+    # against a path served to the LB; /login/index.php returns 200 once installed.
+    kubernetes.io/elb.health-check-option: '{"protocol":"HTTP","path":"/login/index.php"}'
   hosts:
     - host: "moodle.example.com"
       paths:

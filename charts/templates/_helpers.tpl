@@ -63,7 +63,11 @@ only rendered when auth.existingSecret is empty (see secret.yaml).
 {{- end -}}
 {{- define "moodle.cdnSecretName" -}}
 {{- $fallback := default (include "moodle.defaultSecretName" .) .Values.objectfs.existingSecret -}}
-{{- default $fallback .Values.objectfs.cdn.existingSecret -}}
+{{- default $fallback .Values.objectfs.delivery.tokena.existingSecret -}}
+{{- end -}}
+{{- define "moodle.cloudfrontSecretName" -}}
+{{- $fallback := default (include "moodle.defaultSecretName" .) .Values.objectfs.existingSecret -}}
+{{- default $fallback .Values.objectfs.delivery.cloudfront.existingSecret -}}
 {{- end -}}
 {{- define "moodle.adminSecretName" -}}
 {{- include "moodle.defaultSecretName" . -}}
@@ -107,12 +111,19 @@ freshly generated config.php is identical everywhere. Conditional on features.
     secretKeyRef:
       name: {{ include "moodle.objectStoreSecretName" . }}
       key: s3-secret-key
-{{- if .Values.objectfs.cdn.enabled }}
+{{- if eq .Values.objectfs.delivery.method "tokena" }}
 - name: CDN_SIGNING_KEY
   valueFrom:
     secretKeyRef:
       name: {{ include "moodle.cdnSecretName" . }}
       key: cdn-signing-key
+{{- end }}
+{{- if eq .Values.objectfs.delivery.method "cloudfront" }}
+- name: CLOUDFRONT_PRIVATE_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "moodle.cloudfrontSecretName" . }}
+      key: cloudfront-private-key
 {{- end }}
 {{- end }}
 {{- end -}}
@@ -194,4 +205,56 @@ imagePullSecrets:
 {{- define "moodle.fpmPingExec" -}}
 exec:
   command: ["sh", "-c", "curl -fsS http://127.0.0.1:8080/fpm-ping"]
+{{- end -}}
+
+{{/*
+Validate the file-delivery selection. Rendered for its side effects (fail) from a
+template that always renders (configmap-env.yaml). Catches misconfig at
+template/lint time instead of at pod boot.
+*/}}
+{{- define "moodle.validateDelivery" -}}
+{{- /* Guard against stale pre-`delivery` values silently falling back to streaming. */ -}}
+{{- if hasKey .Values.objectfs "cdn" -}}
+{{- fail "objectfs.cdn.* was replaced by objectfs.delivery.method=tokena (objectfs.delivery.tokena.*). See docs/cdn.md." -}}
+{{- end -}}
+{{- if hasKey .Values.objectfs "signingMethod" -}}
+{{- fail "objectfs.signingMethod was replaced by objectfs.delivery.method (s3|cloudfront). See docs/cdn.md." -}}
+{{- end -}}
+{{- if hasKey .Values.objectfs "presignedUrls" -}}
+{{- fail "objectfs.presignedUrls.* moved under objectfs.delivery (method + minFileSize/expiry/whitelist). See docs/cdn.md." -}}
+{{- end -}}
+{{- $m := .Values.objectfs.delivery.method -}}
+{{- $valid := list "streaming" "s3" "cloudfront" "tokena" -}}
+{{- if not (has $m $valid) -}}
+{{- fail (printf "objectfs.delivery.method must be one of %v, got %q." $valid $m) -}}
+{{- end -}}
+{{- if and (ne $m "streaming") (not .Values.objectfs.enabled) -}}
+{{- fail (printf "objectfs.delivery.method=%q requires objectfs.enabled=true." $m) -}}
+{{- end -}}
+{{- /* sizeThreshold: unset = auto; if set it must be a non-negative integer. */ -}}
+{{- $st := .Values.objectfs.sizeThreshold -}}
+{{- if not (kindIs "invalid" $st) -}}
+{{- $isnum := or (kindIs "float64" $st) (kindIs "int64" $st) (kindIs "int" $st) -}}
+{{- if or (not $isnum) (lt ($st | int64) 0) -}}
+{{- fail (printf "objectfs.sizeThreshold must be a non-negative integer (bytes) or unset for auto; got %v." $st) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $m "cloudfront" -}}
+{{- $cf := .Values.objectfs.delivery.cloudfront -}}
+{{- if or (empty $cf.domain) (empty $cf.keyPairId) -}}
+{{- fail "objectfs.delivery.cloudfront.domain and .keyPairId are required for method=cloudfront." -}}
+{{- end -}}
+{{- if and (empty .Values.auth.cloudfrontPrivateKey) (empty $cf.existingSecret) (empty .Values.objectfs.existingSecret) (empty .Values.auth.existingSecret) -}}
+{{- fail "method=cloudfront needs the private key: set auth.cloudfrontPrivateKey or an existingSecret holding 'cloudfront-private-key'." -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $m "tokena" -}}
+{{- $t := .Values.objectfs.delivery.tokena -}}
+{{- if empty $t.domain -}}
+{{- fail "objectfs.delivery.tokena.domain is required for method=tokena." -}}
+{{- end -}}
+{{- if and (empty .Values.auth.cdnSigningKey) (empty $t.existingSecret) (empty .Values.objectfs.existingSecret) (empty .Values.auth.existingSecret) -}}
+{{- fail "method=tokena needs the signing key: set auth.cdnSigningKey or an existingSecret holding 'cdn-signing-key'." -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
