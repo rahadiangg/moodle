@@ -53,10 +53,12 @@ Two things to know:
 
 ## Quickstart
 
-**1. Build and push the image** (from this folder):
+**1. Get the image.** Pre-built images are published to
+`docker.io/rahadiangg/moodle` (CI builds them from a `image/v<moodle>-r<rev>` tag —
+see [docs/releasing.md](docs/releasing.md)). To build your own (from repo root):
 ```bash
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-  -t <your-registry>/moodle-objectfs:4.5.11-5 --push .
+  -t <your-registry>/moodle:4.5.11-r0 --push .
 ```
 
 **2. Create a Secret with your credentials:**
@@ -69,11 +71,14 @@ kubectl -n moodle create secret generic moodle-secrets \
   --from-literal=s3-secret-key=...
 ```
 
-**3. Install the chart** (edit a values file first with your hosts/bucket):
+**3. Install the chart** (edit a values file first with your hosts/bucket).
+From the published OCI chart:
 ```bash
-helm upgrade --install moodle charts -n moodle --create-namespace \
+helm upgrade --install moodle oci://docker.io/rahadiangg/moodle-chart --version 1.0.0 \
+  -n moodle --create-namespace \
   --set auth.existingSecret=moodle-secrets -f examples/aws-eks/values.yaml
 ```
+…or from this checkout, swap `oci://… --version …` for the local path `charts`.
 
 > `charts/values.yaml` is the cloud-agnostic default with every option documented inline.
 > [`examples/`](examples/) has ready overlays (AWS, Huawei CCE) — copy the closest one for your cloud.
@@ -90,6 +95,7 @@ Start here and follow the link for what you need:
 | **[charts/README.md](charts/README.md)** | Full chart configuration reference + local end-to-end test |
 | **[examples/](examples/)** | Ready cloud overlays — [Huawei CCE](examples/huawei-cce/) · [AWS EKS](examples/aws-eks/). Each includes its required `ReadWriteMany` StorageClass + a prerequisites README. |
 | **[docs/cdn.md](docs/cdn.md)** | **CDN file delivery** (optional): *why* it's needed, architecture, step-by-step CDN console setup, and operations/troubleshooting |
+| **[docs/releasing.md](docs/releasing.md)** | How CI builds/publishes the image and chart — tag scheme, rolling aliases, versioning |
 | **[local/objectfs_cdntoken/](local/objectfs_cdntoken/README.md)** | The provider-neutral CDN token-auth signer plugin (how it extends ObjectFS, supported CDNs) |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Dev setup, running tests, conventions |
 

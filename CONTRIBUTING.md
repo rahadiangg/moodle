@@ -18,8 +18,9 @@ docs, examples for other clouds).
 helm lint charts -f <(echo 'auth: {dbPassword: x, adminPassword: x, s3AccessKey: x, s3SecretKey: x}')
 helm template moodle charts -f my-values.yaml
 
-# Build the image (from repo root)
-docker build -t moodle-objectfs:dev .
+# Build the image (from repo root). Pin the runtime stage — the Dockerfile's last
+# stage is the PHPUnit 'test' stage, which you don't want as your dev image.
+docker build --target runtime -t moodle:dev .
 
 # Local end-to-end: throwaway Postgres + Redis + MinIO (S3 stand-in)
 # — see charts/README.md "Local end-to-end test".
@@ -34,6 +35,10 @@ Before opening a PR:
   `ingress.enabled`, `service.type=LoadBalancer`).
 - If you touched `local/objectfs_cdntoken/`, `bash scripts/run-plugin-tests.sh` passes.
 - Docs/values comments updated for any new/renamed value.
+
+CI (`.github/workflows/ci.yml`) runs these same checks on every PR/push, scoped by
+path. Cutting a release (image or chart) is tag-driven — see
+[docs/releasing.md](docs/releasing.md).
 
 ## Adding a cloud example
 Add `examples/<cloud>/` with a `values.yaml` (generic values + that cloud's annotations),

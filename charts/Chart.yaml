@@ -1,13 +1,18 @@
 apiVersion: v2
-name: moodle
+# Chart name doubles as the Docker Hub OCI repo on `helm push`
+# (oci://docker.io/rahadiangg -> rahadiangg/moodle-chart). The in-cluster name
+# stays "moodle" via nameOverride in values.yaml, so resource/label names are
+# unaffected by this rename.
+name: moodle-chart
 description: >-
   Moodle 4.5 LTS for Kubernetes — stateless web tier + single cron, ObjectFS to
   S3-compatible object storage, shared RWX dataroot, sessions/MUC on Redis,
   external PostgreSQL. Cloud-agnostic (tested on Huawei Cloud CCE). Lean
   alternative to the Bitnami chart.
 type: application
-# Chart version — bump on chart changes.
-version: 0.1.0
+# Chart version (SemVer) — bump on chart changes. MAJOR tracks the Moodle line:
+# 1.x targets Moodle 4.5, a future 2.x will target Moodle 5.x. See docs/releasing.md.
+version: 1.0.0
 # Tracks the Moodle/image version this chart targets.
 appVersion: "4.5.11"
 kubeVersion: ">=1.28.0-0"
