@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A cloud-agnostic way to run **Moodle 4.5 LTS** on Kubernetes. Two deliverables:
 
-1. A **container image** (`Dockerfile`) — `erseco/alpine-moodle` + the Catalyst ObjectFS plugin (offloads files to S3-compatible storage) + `local_aws` (AWS SDK) + an optional in-tree CDN signer plugin.
+1. A **container image** (`Dockerfile`) — `erseco/alpine-moodle` + the Catalyst ObjectFS plugin (offloads files to S3-compatible storage) + `local_aws` (AWS SDK) + an in-tree CDN signer plugin (always baked, inert until enabled via the chart). Single image, no variants.
 2. A **Helm chart** (`charts/`) that deploys it.
 
 The chart never contains provider-specific template logic. Cloud specifics (load balancer, storage class, registry, object-store endpoint) go through plain values + annotations; ready overlays live in `examples/<cloud>/`. Keep it that way.
@@ -20,13 +20,14 @@ Pinned to Moodle 4.5 because Catalyst ObjectFS declares `supported = [404, 405]`
 helm lint charts -f <(echo 'auth: {dbPassword: x, adminPassword: x, s3AccessKey: x, s3SecretKey: x}')
 helm template moodle charts -f examples/aws-eks/values.yaml
 
-# Build the image (amd64; cross-build from arm64 Macs).
-# Huawei SWR rejects buildx attestation manifests, so disable them:
-docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-  -t <registry>/moodle-objectfs:4.5.11-5 --push .
+# Releases are automated via GitHub Actions (see docs/releasing.md): push a tag
+# `image/v<moodle>-r<rev>` to build+push the image, `chart/v<semver>` to release
+# the chart. A single image now carries the CDN signer (inert unless enabled).
 
-# Build the CDN-plugin variant ("-cdntoken" image)
-docker buildx build --build-arg INCLUDE_CDN_PLUGIN=true ... .
+# Manual local build (amd64; cross-build from arm64 Macs).
+# Huawei SWR rejects buildx attestation manifests, so disable them there:
+docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+  -t <registry>/moodle:4.5.11-r0 --push .
 
 # Run the CDN signer plugin's PHPUnit suite (builds a throwaway --target test
 # image + ephemeral Postgres; production image untouched). Run from repo root.
@@ -72,7 +73,7 @@ Works with Method-A CDNs (Huawei, Alibaba, likely Tencent). NOT CloudFront — t
 ## Dockerfile specifics worth knowing
 - The image **templatizes the PHP-FPM pool** (`pm`, `pm.max_children`, `pm.max_requests`) into `${...}` placeholders that the erseco entrypoint fills via `envsubst` at boot — this is the per-pod connection-storm lever, set from the chart's `php.*` values. ENV defaults (`ondemand`/`100`/`2000`) preserve stock behavior.
 - It **patches the upstream install script** to quote human-input args (`--fullname`, `--adminpass`, etc.) so a site name with spaces doesn't break first install. Both patches have `grep` guards that fail the build if upstream renames the target — don't remove the guards.
-- A separate `--target test` stage adds composer + Postgres client and force-includes the CDN plugin for PHPUnit. Never push the test stage.
+- A separate `--target test` stage adds composer + Postgres client on top of the runtime stage (which already carries the CDN plugin) for PHPUnit. Never push the test stage.
 
 ## Adding a Moodle plugin
 
@@ -94,5 +95,6 @@ The dashboard installer is disabled by default (`moodle.disablePluginInstaller`,
 - `README.md` — top-level overview + quickstart.
 - `charts/README.md` — full chart config reference + local end-to-end test (MinIO as S3 stand-in).
 - `docs/cdn.md` — authoritative CDN guide (why, architecture, console setup, ops).
+- `docs/releasing.md` — CI/CD: image & chart tag scheme, rolling aliases, release flow.
 - `local/objectfs_cdntoken/README.md` — plugin-level reference.
 - `CONTRIBUTING.md` — dev setup, test commands, conventions.

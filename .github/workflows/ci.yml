@@ -1,0 +1,96 @@
+# PR / push validation — lint, render, build (no push), PHPUnit.
+# Releases (image/*, chart/*) are separate; see docs/releasing.md. This gate runs
+# so tags only ever publish already-validated code. Jobs are scoped by path so a
+# chart-only change skips the image build and vice-versa.
+name: ci
+
+on:
+  push:
+    branches: [main]          # tag pushes don't match a branch filter, so releases don't double-run here
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      chart: ${{ steps.filter.outputs.chart }}
+      image: ${{ steps.filter.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            chart:
+              - 'charts/**'
+              - 'examples/**'
+            image:
+              - 'Dockerfile'
+              - '.dockerignore'
+              - 'local/**'
+              - 'scripts/**'
+
+  chart:
+    needs: changes
+    if: ${{ needs.changes.outputs.chart == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      - name: helm lint
+        run: |
+          helm lint charts \
+            --set auth.dbPassword=x --set auth.adminPassword=x \
+            --set auth.s3AccessKey=x --set auth.s3SecretKey=x
+      - name: helm template across feature toggles
+        run: |
+          set -euo pipefail
+          # name|extra --set flags. 'ext' existingSecret short-circuits the inline
+          # secret required() checks for the non-default scenarios.
+          scenarios=(
+            "streaming|--set auth.dbPassword=x --set auth.adminPassword=x --set auth.s3AccessKey=x --set auth.s3SecretKey=x"
+            "objectfs-off|--set auth.existingSecret=ext --set objectfs.enabled=false"
+            "delivery-s3|--set auth.existingSecret=ext --set objectfs.delivery.method=s3"
+            "delivery-cloudfront|--set auth.existingSecret=ext --set objectfs.delivery.method=cloudfront --set objectfs.delivery.cloudfront.domain=d.cloudfront.net --set objectfs.delivery.cloudfront.keyPairId=K123"
+            "delivery-tokena|--set auth.existingSecret=ext --set objectfs.delivery.method=tokena --set objectfs.delivery.tokena.domain=cdn.example.com"
+            "sizethreshold-explicit|--set auth.existingSecret=ext --set objectfs.delivery.method=tokena --set objectfs.delivery.tokena.domain=cdn.example.com --set objectfs.sizeThreshold=0"
+            "ingress-on|--set auth.existingSecret=ext --set ingress.enabled=true"
+            "service-lb|--set auth.existingSecret=ext --set service.type=LoadBalancer"
+          )
+          for s in "${scenarios[@]}"; do
+            name="${s%%|*}"; flags="${s#*|}"
+            echo "::group::render $name"
+            helm template moodle charts $flags > /dev/null
+            echo "::endgroup::"
+          done
+          echo "All scenarios rendered."
+
+  image:
+    needs: changes
+    if: ${{ needs.changes.outputs.image == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build runtime image (amd64, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime          # last stage is 'test'; pin runtime so we smoke the prod stage
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: moodle:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: PHPUnit (CDN signer plugin)
+        run: bash scripts/run-plugin-tests.sh

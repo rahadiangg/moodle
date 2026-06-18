@@ -58,30 +58,45 @@ data:
   post_max_size: {{ .Values.php.uploadMaxSize | quote }}
   upload_max_filesize: {{ .Values.php.uploadMaxSize | quote }}
 
+  {{- include "moodle.validateDelivery" . }}
   # ObjectFS / S3-compatible storage — non-secret facts. Scripts read these at runtime.
   OBJECTFS_ENABLED: {{ .Values.objectfs.enabled | quote }}
   {{- if .Values.objectfs.enabled }}
+  {{- $d := .Values.objectfs.delivery }}
   S3_BUCKET: {{ .Values.objectfs.bucket | quote }}
   S3_REGION: {{ .Values.objectfs.region | quote }}
   S3_ENDPOINT: {{ .Values.objectfs.endpoint | quote }}
   OBJECTFS_ENABLETASKS: {{ .Values.objectfs.enableTasks | quote }}
-  OBJECTFS_SIZETHRESHOLD: {{ .Values.objectfs.sizeThreshold | quote }}
+  {{- /* Auto sizeThreshold: 0 (all files via CDN) for CDN methods, 1 MiB for s3/streaming.
+         Detect "unset" with kindIs "invalid" — NOT default(), which would treat an explicit 0 as empty. */}}
+  {{- $st := .Values.objectfs.sizeThreshold }}
+  {{- if kindIs "invalid" $st }}
+  {{-   $st = ternary 0 1048576 (or (eq $d.method "tokena") (eq $d.method "cloudfront")) }}
+  {{- end }}
+  OBJECTFS_SIZETHRESHOLD: {{ $st | int64 | quote }}
+  OBJECTFS_MINIMUMAGE: {{ .Values.objectfs.minimumAge | int64 | quote }}
   OBJECTFS_DELETELOCAL: {{ .Values.objectfs.deleteLocal | quote }}
-  OBJECTFS_SIGNINGMETHOD: {{ .Values.objectfs.signingMethod | quote }}
-  OBJECTFS_PRESIGNED_ENABLED: {{ ternary "1" "0" .Values.objectfs.presignedUrls.enabled | quote }}
-  OBJECTFS_PRESIGNED_MINSIZE: {{ .Values.objectfs.presignedUrls.minFileSize | quote }}
-  OBJECTFS_PRESIGNED_EXPIRY: {{ .Values.objectfs.presignedUrls.expiry | quote }}
-  OBJECTFS_PRESIGNED_WHITELIST: {{ .Values.objectfs.presignedUrls.whitelist | quote }}
-  # CDN token-auth delivery (non-secret facts; signing key comes via Secret env).
-  OBJECTFS_CDN_ENABLED: {{ ternary "1" "0" .Values.objectfs.cdn.enabled | quote }}
-  {{- if .Values.objectfs.cdn.enabled }}
-  OBJECTFS_CDN_DOMAIN: {{ .Values.objectfs.cdn.domain | quote }}
-  OBJECTFS_CDN_SCHEME: {{ .Values.objectfs.cdn.scheme | quote }}
-  OBJECTFS_CDN_METHOD: {{ .Values.objectfs.cdn.signingMethod | quote }}
-  OBJECTFS_CDN_ALGORITHM: {{ .Values.objectfs.cdn.algorithm | quote }}
-  OBJECTFS_CDN_AUTHPARAM: {{ .Values.objectfs.cdn.authParam | quote }}
-  OBJECTFS_CDN_VALIDITY: {{ .Values.objectfs.cdn.validity | quote }}
-  OBJECTFS_CDN_UID: {{ .Values.objectfs.cdn.uid | quote }}
+  # File-delivery method selector (drives the configure + post-configure scripts).
+  OBJECTFS_DELIVERY_METHOD: {{ $d.method | quote }}
+  {{- if ne $d.method "streaming" }}
+  # Shared presign tuning (s3 / cloudfront / tokena).
+  OBJECTFS_PRESIGNED_MINSIZE: {{ $d.minFileSize | quote }}
+  OBJECTFS_PRESIGNED_EXPIRY: {{ $d.expiry | quote }}
+  OBJECTFS_PRESIGNED_WHITELIST: {{ $d.whitelist | quote }}
+  {{- end }}
+  {{- if eq $d.method "cloudfront" }}
+  # AWS CloudFront (private key comes via Secret env CLOUDFRONT_PRIVATE_KEY).
+  OBJECTFS_CF_DOMAIN: {{ $d.cloudfront.domain | quote }}
+  OBJECTFS_CF_KEYPAIRID: {{ $d.cloudfront.keyPairId | quote }}
+  {{- end }}
+  {{- if eq $d.method "tokena" }}
+  # Method-A token-auth CDN (signing key comes via Secret env CDN_SIGNING_KEY).
+  OBJECTFS_CDN_DOMAIN: {{ $d.tokena.domain | quote }}
+  OBJECTFS_CDN_SCHEME: {{ $d.tokena.scheme | quote }}
+  OBJECTFS_CDN_ALGORITHM: {{ $d.tokena.algorithm | quote }}
+  OBJECTFS_CDN_AUTHPARAM: {{ $d.tokena.authParam | quote }}
+  OBJECTFS_CDN_VALIDITY: {{ $d.tokena.validity | quote }}
+  OBJECTFS_CDN_UID: {{ $d.tokena.uid | quote }}
   {{- end }}
   {{- end }}
 

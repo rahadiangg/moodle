@@ -17,9 +17,10 @@ You need:
 - Kubernetes 1.28+ with a **ReadWriteMany** StorageClass (NFS, CephFS, EFS, Filestore, SFS Turbo…).
 - A **PostgreSQL 13+** database and a **Redis 6+** instance (managed or in-cluster).
 - An **S3-compatible bucket** if you enable object storage (`objectfs.enabled`).
-- The **image built and pushed** to your registry (run from the repo root):
+- An **image** — use the published `docker.io/rahadiangg/moodle` (CI builds it; see
+  [../docs/releasing.md](../docs/releasing.md)) or build your own from the repo root:
   ```bash
-  docker buildx build --platform linux/amd64 -t <repo>:4.5.11-2 --push .
+  docker buildx build --platform linux/amd64 -t <repo>:4.5.11-r0 --push .
   # Huawei SWR: add  --provenance=false --sbom=false
   ```
 

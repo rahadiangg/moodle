@@ -1,14 +1,50 @@
-# CDN delivery for Moodle files (token-auth signer)
+# CDN / file delivery for Moodle
 
 Serve Moodle's user files (PDF/Word/Excel/media) through a **CDN** in front of a
 **private** object-storage bucket — cached at the edge, links that expire, and the
-bucket never made public. Implemented by the optional, provider-neutral local
-plugin [`local_objectfs_cdntoken`](../local/objectfs_cdntoken/README.md).
+bucket never made public.
+
+## Choosing a delivery method
+
+One selector, `objectfs.delivery.method`, decides how downloads are served. All
+signers are baked into every image; the chart just activates one (mutually
+exclusive). Pick the row that matches your infrastructure:
+
+| `delivery.method` | What it does | Use when |
+|---|---|---|
+| `streaming` *(default)* | Files stream through the web pods | No object-store offload, or smallest setup |
+| `s3` | Presigned S3 URLs (302 straight to the bucket/endpoint) | Any S3-compatible store, no CDN |
+| `cloudfront` | AWS CloudFront RSA-signed URLs (native ObjectFS) | You're on AWS + CloudFront — see [CloudFront](#cloudfront-method-cloudfront) |
+| `tokena` | Method-A token-auth CDN via [`local_objectfs_cdntoken`](../local/objectfs_cdntoken/README.md) | Huawei / Alibaba / Tencent (and similar A-type CDNs) |
+
+The rest of this guide covers the two CDN paths.
+
+## When does a file actually go through the CDN?
+
+A file is served via the CDN only once ObjectFS has **pushed it to object storage**
+(the CDN's origin). That push is gated by **`objectfs.sizeThreshold`**:
+
+- **Unset (default)** → *auto*: `0` (offload **every** file, so all files are
+  served via the CDN) for `delivery.method` **cloudfront/tokena**; `1 MiB` for
+  `s3`/`streaming`.
+- Set an explicit value to keep small files local. **Raising it while using a CDN
+  means small files (icons, thumbnails, small images) are served locally and never
+  hit the CDN — not recommended.**
+
+Two more things affect *timing* (not whether):
+
+- **`objectfs.minimumAge`** (default `600` s) — a file isn't migrated until it's
+  this old. Lower it for faster CDN delivery (riskier for files still being written).
+- Migration runs **asynchronously on Moodle cron** (the cron pod). So a freshly
+  uploaded file may serve locally for a short while, then switch to the CDN once the
+  push task runs. The upload preview in an editing form (`draftfile.php`) never uses
+  the CDN — only the saved file does.
 
 - [Why this exists](#why-this-exists)
 - [Why extend ObjectFS instead of forking](#why-extend-objectfs-instead-of-forking)
 - [Architecture & request flow](#architecture--request-flow)
-- [What you need](#what-you-need)
+- [CloudFront (method: cloudfront)](#cloudfront-method-cloudfront)
+- [Token-auth CDN (method: tokena)](#token-auth-cdn-method-tokena)
 - [1. Configure the CDN](#1-configure-the-cdn-huawei-shown)
 - [2. Configure Moodle (the chart)](#2-configure-moodle-the-chart)
 - [3. Verify](#3-verify)
@@ -83,14 +119,55 @@ user ──follows 302───────────▶ CDN edge
   same (content-hash) object share one cached copy.
 - **`HASH`** = SHA256 (recommended) or MD5 — must match the CDN setting.
 
+## CloudFront (method: cloudfront)
+
+CloudFront uses **RSA key-pair signing** (not token auth), handled natively by
+ObjectFS — our token-auth plugin is not involved. Wiring:
+
+1. **CloudFront key group.** Create an RSA key pair
+   (`openssl genrsa -out private_key.pem 2048` then
+   `openssl rsa -pubout -in private_key.pem -out public_key.pem`), upload the
+   **public** key to CloudFront → **Public keys**, add it to a **Key group**, and
+   attach that key group to your distribution's behavior (Restrict viewer access →
+   Trusted key groups). Note the **public key / key-pair ID** (e.g. `K2JCJMDEHXQW5F`).
+2. **Distribution** origin = your S3 bucket (Origin Access Control; keep the bucket
+   private). Note the **distribution domain** (e.g. `d111abcdef8.cloudfront.net`).
+3. **Chart values:**
+
+   ```yaml
+   objectfs:
+     enabled: true
+     # ... bucket/region/endpoint ...
+     delivery:
+       method: cloudfront
+       minFileSize: 0
+       expiry: 7200                       # signed-URL lifetime (seconds)
+       cloudfront:
+         domain: "d111abcdef8.cloudfront.net"
+         keyPairId: "K2JCJMDEHXQW5F"
+   ```
+
+   Put the **private key PEM** in the credential Secret as `cloudfront-private-key`
+   (or `auth.cloudfrontPrivateKey` for dev). It is parsed inline (configtextarea)
+   and signed with OpenSSL — no file mount needed:
+
+   ```bash
+   kubectl -n moodle create secret generic moodle-secrets \
+     --from-file=cloudfront-private-key=private_key.pem   # plus db/redis/admin/s3 keys
+   ```
+
+That's the whole CloudFront path. The rest of this guide is the **token-auth** path.
+
+## Token-auth CDN (method: tokena)
+
 ## What you need
 
 - A **CDN that supports Method-A token auth**: Huawei Cloud CDN ✅, Alibaba Cloud
   CDN (Type A) ✅, likely other A-type schemes (verify param + field order). **Not**
-  AWS CloudFront (use ObjectFS `signingmethod=cf`) or BunnyCDN/Cloudflare/Akamai
-  (different schemes — see [Extending](#extending-to-another-cdn)).
-- The **`-cdntoken` image variant** (built with `--build-arg INCLUDE_CDN_PLUGIN=true`).
-  The base image has no CDN code; enabling CDN on it fails at boot.
+  AWS CloudFront — use `delivery.method: cloudfront` above — or
+  BunnyCDN/Cloudflare/Akamai (different schemes — see [Extending](#extending-to-another-cdn)).
+- No special image — the signer plugin is baked into every image and stays inert
+  until you select `method: tokena` below. Just use the current image tag.
 - ObjectFS already enabled (`objectfs.enabled: true`) with a private bucket.
 
 ## 1. Configure the CDN (Huawei shown)
@@ -105,9 +182,9 @@ On your acceleration domain:
    - **Signing key** — 6–32 chars, **letters and digits only** (Huawei constraint).
      This same value goes in Moodle's `cdn-signing-key` secret.
    - **Encryption algorithm** — **SHA256** (recommended) or MD5. **Must match**
-     `objectfs.cdn.algorithm` exactly, or every request 403s.
-   - **Authentication parameter** = `auth_key` (matches `objectfs.cdn.authParam`).
-   - **Validity period** = e.g. `1800` s. **Must equal** `objectfs.cdn.validity`.
+     `objectfs.delivery.tokena.algorithm` exactly, or every request 403s.
+   - **Authentication parameter** = `auth_key` (matches `objectfs.delivery.tokena.authParam`).
+   - **Validity period** = e.g. `1800` s. **Must equal** `objectfs.delivery.tokena.validity`.
    - **Time format** = Decimal.
 4. **Cache → URL parameter filtering** = **Ignore** the `auth_key` parameter. This
    is the single most important setting — without it the cache is defeated.
@@ -122,24 +199,22 @@ On your acceleration domain:
 ## 2. Configure Moodle (the chart)
 
 ```yaml
-image:
-  tag: "<version>-cdntoken"     # the variant with the plugin baked in
-
+# No image change needed — the signer ships in every image.
 objectfs:
   enabled: true
   # ... bucket/region/endpoint ...
-  presignedUrls:
-    enabled: true
+  delivery:
+    method: tokena
     minFileSize: 0              # 0 so documents (not just big files) redirect
     whitelist: "*"             # file types eligible (or e.g. ".pdf .docx .mp4")
-  cdn:
-    enabled: true
-    domain: "cdn.example.com"   # acceleration domain host
-    scheme: "https"
-    algorithm: "sha256"         # MUST match the CDN "Encryption Algorithm"
-    validity: 1800              # MUST equal the CDN validity window
-    authParam: "auth_key"
-    # signingMethod tokenA, uid 0 -> defaults
+    expiry: 7200               # s3/cloudfront signed-URL lifetime (tokena uses validity below)
+    tokena:
+      domain: "cdn.example.com"   # acceleration domain host
+      scheme: "https"
+      algorithm: "sha256"         # MUST match the CDN "Encryption Algorithm"
+      validity: 1800              # MUST equal the CDN validity window
+      authParam: "auth_key"
+      # uid 0 -> default
 ```
 
 Put the signing key in the credential secret (never in values):
@@ -152,9 +227,9 @@ kubectl -n moodle patch secret moodle-secrets --type merge \
   -p '{"stringData":{"cdn-signing-key":"<your-signing-key>"}}'
 ```
 
-With CDN **off** (the default) the chart emits zero CDN wiring and behaves
+With `method: streaming` (the default) the chart emits zero CDN wiring and behaves
 exactly as the base chart. See [`examples/huawei-cce/`](../examples/huawei-cce/)
-for a complete overlay.
+for a complete token-auth overlay.
 
 ## 3. Verify
 
@@ -181,14 +256,15 @@ kubectl exec -n moodle deploy/moodle-web -c moodle -- \
 
 | Symptom | Cause / fix |
 |---|---|
-| Pods crash on boot after enabling CDN | Image isn't the `-cdntoken` variant. Class `\local_objectfs_cdntoken\file_system` missing. Use the variant. |
-| Every request 403s | Algorithm mismatch (CDN vs `objectfs.cdn.algorithm`), wrong key, or wrong validity. After changing the CDN algorithm, allow ~1 min propagation. |
+| Pods crash on boot after enabling CDN (`\local_objectfs_cdntoken\file_system` missing) | You're on a pre-merge image without the signer. Move to a current image tag — the plugin is baked into every image now. |
+| Every request 403s (token-auth) | Algorithm mismatch (CDN vs `objectfs.delivery.tokena.algorithm`), wrong key, or wrong validity. After changing the CDN algorithm, allow ~1 min propagation. |
+| Every request 403s (CloudFront) | Key-pair ID not in a trusted key group on the distribution, or the private key in `cloudfront-private-key` doesn't match the uploaded public key. |
 | No edge caching / high origin egress | CDN cache key still includes `auth_key`. Set URL-parameter filtering to **ignore `auth_key`**. |
 | Downloads named by a hash, not the real filename | Token auth has no per-request `Content-Disposition`; set object `Content-Disposition` at upload time if needed. Accepted default. |
 | "Moodle upgrade pending, cannot manage tasks" after deploying a new plugin version | Run `php admin/cli/purge_caches.php` (the migrate hook installs the plugin; a cached `allversionshash` can linger). |
 | Rolling upgrade stuck (new pod `Pending`) | `hard` pod anti-affinity + `maxUnavailable:0` when **web replicas == nodes** leaves the surge pod nowhere to schedule. Keep **nodes > web replicas** in production, or use `web.podAntiAffinity: soft`. |
 | ObjectFS admin "presigned URL test" page works | Yes — a compat shim (`\local_objectfs_cdntoken\file_system\client`) makes ObjectFS's admin/check pages resolve our client. File **serving** never depended on it. |
-| **Rollback** | Set `objectfs.cdn.enabled: false` and `image.tag` back to the base variant, then `helm upgrade`. ObjectFS reverts to its own presigned/PHP serving. |
+| **Rollback** | Set `objectfs.delivery.method: streaming` (or `s3`), then `helm upgrade`. No image change needed; ObjectFS reverts to PHP/presigned serving. |
 
 ## Extending to another CDN
 

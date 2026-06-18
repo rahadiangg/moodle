@@ -30,12 +30,22 @@ CONNECTION-STORM GUARDRAIL
 {{ if not .Values.objectfs.enabled }}
 WARNING: objectfs.enabled=false — Moodle filedir stays on the shared RWX volume (no object-storage offload).
 {{- end }}
-{{- if .Values.objectfs.cdn.enabled }}
+{{- if .Values.objectfs.enabled }}
+{{- $d := .Values.objectfs.delivery }}
 
-CDN token-auth delivery is ENABLED (domain {{ .Values.objectfs.cdn.domain }}).
-  REQUIRED: the image MUST be built with --build-arg INCLUDE_CDN_PLUGIN=true
-  (the "-cdntoken" variant) — current image: {{ include "moodle.image" . }}
-  Otherwise pods fail to boot (class \local_objectfs_cdntoken\file_system missing).
-  Also ensure objectfs.cdn.validity == the CDN-configured token validity window,
-  and the CDN cache key IGNORES the '{{ .Values.objectfs.cdn.authParam }}' parameter.
+File delivery method: {{ $d.method }}
+{{- if eq $d.method "streaming" }}
+  Files stream through the web pods. For large-file bandwidth at scale, switch
+  objectfs.delivery.method to s3, cloudfront, or tokena (see docs/cdn.md).
+{{- else if eq $d.method "s3" }}
+  Presigned S3 URLs — clients fetch directly from {{ .Values.objectfs.endpoint | default "AWS S3" }}.
+{{- else if eq $d.method "cloudfront" }}
+  AWS CloudFront signing is ENABLED (domain {{ $d.cloudfront.domain }}).
+  Confirm the key-pair ID {{ $d.cloudfront.keyPairId }} belongs to a trusted key group
+  attached to the distribution, and the private key in the Secret matches it.
+{{- else if eq $d.method "tokena" }}
+  Token-auth CDN delivery is ENABLED (domain {{ $d.tokena.domain }}).
+  Ensure objectfs.delivery.tokena.validity == the CDN-configured token validity window,
+  and the CDN cache key IGNORES the '{{ $d.tokena.authParam }}' parameter.
+{{- end }}
 {{- end }}

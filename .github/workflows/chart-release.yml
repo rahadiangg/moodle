@@ -1,0 +1,90 @@
+# Chart release — fires on a tag like `chart/v1.0.0`.
+# Lints/renders the chart as a gate, then packages and pushes it as an OCI
+# artifact to oci://docker.io/rahadiangg/moodle-chart. See docs/releasing.md.
+name: chart-release
+
+on:
+  push:
+    tags:
+      - 'chart/v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chart-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OCI_REPO: oci://docker.io/rahadiangg     # helm push appends the chart name -> rahadiangg/moodle-chart
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Docker Hub credentials are configured
+        env:
+          U: ${{ secrets.DOCKERHUB_USERNAME }}
+          T: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "${U:-}" ] || [ -z "${T:-}" ]; then
+            echo "::error::Missing DOCKERHUB_USERNAME / DOCKERHUB_TOKEN repo secrets."
+            exit 1
+          fi
+
+      - name: Parse tag & guard it matches Chart.yaml
+        id: meta
+        run: |
+          set -euo pipefail
+          ref="${GITHUB_REF_NAME}"     # e.g. chart/v1.0.0
+          if [[ ! "$ref" =~ ^chart/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Bad chart tag '$ref'. Expected chart/v<major>.<minor>.<patch>, e.g. chart/v1.0.0."
+            exit 1
+          fi
+          TAG_VER="${BASH_REMATCH[1]}"
+          CHART_VER="$(grep -E '^version:' charts/Chart.yaml | head -1 | awk '{print $2}')"
+          if [ "$TAG_VER" != "$CHART_VER" ]; then
+            echo "::error::Tag version ($TAG_VER) != charts/Chart.yaml version ($CHART_VER). Bump Chart.yaml before tagging."
+            exit 1
+          fi
+          echo "ver=$CHART_VER" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+
+      - name: Lint & render gate
+        run: |
+          set -euo pipefail
+          helm lint charts \
+            --set auth.dbPassword=x --set auth.adminPassword=x \
+            --set auth.s3AccessKey=x --set auth.s3SecretKey=x
+          scenarios=(
+            "streaming|--set auth.dbPassword=x --set auth.adminPassword=x --set auth.s3AccessKey=x --set auth.s3SecretKey=x"
+            "objectfs-off|--set auth.existingSecret=ext --set objectfs.enabled=false"
+            "delivery-s3|--set auth.existingSecret=ext --set objectfs.delivery.method=s3"
+            "delivery-cloudfront|--set auth.existingSecret=ext --set objectfs.delivery.method=cloudfront --set objectfs.delivery.cloudfront.domain=d.cloudfront.net --set objectfs.delivery.cloudfront.keyPairId=K123"
+            "delivery-tokena|--set auth.existingSecret=ext --set objectfs.delivery.method=tokena --set objectfs.delivery.tokena.domain=cdn.example.com"
+            "sizethreshold-explicit|--set auth.existingSecret=ext --set objectfs.delivery.method=tokena --set objectfs.delivery.tokena.domain=cdn.example.com --set objectfs.sizeThreshold=0"
+            "ingress-on|--set auth.existingSecret=ext --set ingress.enabled=true"
+            "service-lb|--set auth.existingSecret=ext --set service.type=LoadBalancer"
+          )
+          for s in "${scenarios[@]}"; do
+            name="${s%%|*}"; flags="${s#*|}"
+            echo "::group::render $name"; helm template moodle charts $flags > /dev/null; echo "::endgroup::"
+          done
+
+      - name: Package
+        run: helm package charts --destination dist
+
+      - name: Log in to the OCI registry
+        run: |
+          echo "${{ secrets.DOCKERHUB_TOKEN }}" \
+            | helm registry login docker.io -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+
+      - name: Push chart
+        run: |
+          set -euo pipefail
+          helm push "dist/moodle-chart-${{ steps.meta.outputs.ver }}.tgz" "${OCI_REPO}"

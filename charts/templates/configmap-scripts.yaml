@@ -41,10 +41,11 @@ data:
     \$CFG->localcachedir = '/var/www/localcache';
     \$CFG->tempdir = '/var/www/moodletemp';"
     if [ "${OBJECTFS_ENABLED:-false}" = "true" ]; then
-      # CDN-enabled deployments use our signing subclass; otherwise stock S3.
+      # Only the token-auth (tokena) method uses our signing subclass; s3/cloudfront/
+      # streaming all use stock S3 (CloudFront signing happens inside s3_file_system).
       # (single backslashes: this value is inserted verbatim via $FSCLASS below)
       FSCLASS='\tool_objectfs\s3_file_system'
-      if [ "${OBJECTFS_CDN_ENABLED:-0}" = "1" ]; then
+      if [ "${OBJECTFS_DELIVERY_METHOD:-streaming}" = "tokena" ]; then
         FSCLASS='\local_objectfs_cdntoken\file_system'
       fi
       BLOCK="$BLOCK
@@ -108,36 +109,60 @@ data:
       exit 0
     fi
     cd /var/www/html
+    # Base S3 storage settings (apply to every delivery method). Filesystem defaults
+    # to stock S3; the tokena branch swaps it for our subclass LAST (see below).
     moosh -n config-set filesystem '\tool_objectfs\s3_file_system' tool_objectfs
     moosh -n config-set enabletasks   "${OBJECTFS_ENABLETASKS:-1}"   tool_objectfs
     moosh -n config-set sizethreshold "${OBJECTFS_SIZETHRESHOLD:-1048576}" tool_objectfs
+    moosh -n config-set minimumage    "${OBJECTFS_MINIMUMAGE:-600}"  tool_objectfs
     moosh -n config-set deletelocal   "${OBJECTFS_DELETELOCAL:-1}"   tool_objectfs
-    moosh -n config-set signingmethod "${OBJECTFS_SIGNINGMETHOD:-s3}" tool_objectfs
     moosh -n config-set s3_key      "$S3_ACCESS_KEY" tool_objectfs
     moosh -n config-set s3_secret   "$S3_SECRET_KEY" tool_objectfs
     moosh -n config-set s3_bucket   "$S3_BUCKET"     tool_objectfs
     moosh -n config-set s3_region   "$S3_REGION"     tool_objectfs
     moosh -n config-set s3_base_url "$S3_ENDPOINT"   tool_objectfs
-    # Presigned URLs: serve files via direct storage redirect instead of streaming through web pods.
-    moosh -n config-set enablepresignedurls  "${OBJECTFS_PRESIGNED_ENABLED:-0}"   tool_objectfs
-    moosh -n config-set expirationtime       "${OBJECTFS_PRESIGNED_EXPIRY:-7200}" tool_objectfs
-    moosh -n config-set presignedminfilesize "${OBJECTFS_PRESIGNED_MINSIZE:-0}"   tool_objectfs
-    moosh -n config-set signingwhitelist     "${OBJECTFS_PRESIGNED_WHITELIST:-*}" tool_objectfs
-    # CDN token-auth signed delivery (optional). Needs the -cdntoken image variant.
-    if [ "${OBJECTFS_CDN_ENABLED:-0}" = "1" ]; then
-      moosh -n config-set enabled       "1"                              local_objectfs_cdntoken
-      moosh -n config-set cdndomain     "${OBJECTFS_CDN_DOMAIN}"         local_objectfs_cdntoken
-      moosh -n config-set cdnscheme     "${OBJECTFS_CDN_SCHEME:-https}"  local_objectfs_cdntoken
-      moosh -n config-set signingmethod "${OBJECTFS_CDN_METHOD:-tokenA}" local_objectfs_cdntoken
-      moosh -n config-set algorithm     "${OBJECTFS_CDN_ALGORITHM:-sha256}" local_objectfs_cdntoken
-      moosh -n config-set authparam     "${OBJECTFS_CDN_AUTHPARAM:-auth_key}" local_objectfs_cdntoken
-      moosh -n config-set validity      "${OBJECTFS_CDN_VALIDITY:-1800}" local_objectfs_cdntoken
-      moosh -n config-set uid           "${OBJECTFS_CDN_UID:-0}"         local_objectfs_cdntoken
-      moosh -n config-set signingkey    "$CDN_SIGNING_KEY"               local_objectfs_cdntoken
-      # The CDN delivery branch only fires when presigned redirects are on.
-      moosh -n config-set enablepresignedurls "1" tool_objectfs
-      # Switch the active filesystem LAST, after all settings exist, so no moosh
-      # bootstrap runs with our filesystem active but its config still missing.
-      moosh -n config-set filesystem '\local_objectfs_cdntoken\file_system' tool_objectfs
+
+    METHOD="${OBJECTFS_DELIVERY_METHOD:-streaming}"
+    if [ "$METHOD" = "streaming" ]; then
+      # Files stream through the web pods; no signed redirects.
+      moosh -n config-set enablepresignedurls "0"  tool_objectfs
+      moosh -n config-set signingmethod       "s3" tool_objectfs
+    else
+      # Signed-redirect delivery — shared presign settings for s3/cloudfront/tokena.
+      moosh -n config-set enablepresignedurls  "1"                                 tool_objectfs
+      moosh -n config-set expirationtime       "${OBJECTFS_PRESIGNED_EXPIRY:-7200}"  tool_objectfs
+      moosh -n config-set presignedminfilesize "${OBJECTFS_PRESIGNED_MINSIZE:-0}"    tool_objectfs
+      moosh -n config-set signingwhitelist     "${OBJECTFS_PRESIGNED_WHITELIST:-*}"  tool_objectfs
     fi
-    echo "objectfs-configure: applied"
+
+    case "$METHOD" in
+      s3)
+        moosh -n config-set signingmethod "s3" tool_objectfs
+        ;;
+      cloudfront)
+        # Native ObjectFS CloudFront signing (RSA via OpenSSL). Private key is the
+        # inline PEM (configtextarea); newlines are preserved through "$VAR".
+        moosh -n config-set signingmethod            "cf"                      tool_objectfs
+        moosh -n config-set cloudfrontresourcedomain "$OBJECTFS_CF_DOMAIN"     tool_objectfs
+        moosh -n config-set cloudfrontkeypairid      "$OBJECTFS_CF_KEYPAIRID"  tool_objectfs
+        moosh -n config-set cloudfrontprivatekey     "$CLOUDFRONT_PRIVATE_KEY" tool_objectfs
+        ;;
+      tokena)
+        # tool_objectfs signingmethod is moot (the cdntoken filesystem overrides URL
+        # generation), but keep it self-consistent.
+        moosh -n config-set signingmethod "s3" tool_objectfs
+        moosh -n config-set enabled       "1"                                  local_objectfs_cdntoken
+        moosh -n config-set cdndomain     "${OBJECTFS_CDN_DOMAIN}"             local_objectfs_cdntoken
+        moosh -n config-set cdnscheme     "${OBJECTFS_CDN_SCHEME:-https}"      local_objectfs_cdntoken
+        moosh -n config-set signingmethod "tokenA"                            local_objectfs_cdntoken
+        moosh -n config-set algorithm     "${OBJECTFS_CDN_ALGORITHM:-sha256}"  local_objectfs_cdntoken
+        moosh -n config-set authparam     "${OBJECTFS_CDN_AUTHPARAM:-auth_key}" local_objectfs_cdntoken
+        moosh -n config-set validity      "${OBJECTFS_CDN_VALIDITY:-1800}"     local_objectfs_cdntoken
+        moosh -n config-set uid           "${OBJECTFS_CDN_UID:-0}"             local_objectfs_cdntoken
+        moosh -n config-set signingkey    "$CDN_SIGNING_KEY"                   local_objectfs_cdntoken
+        # Switch the active filesystem LAST, after all settings exist, so no moosh
+        # bootstrap runs with our filesystem active but its config still missing.
+        moosh -n config-set filesystem '\local_objectfs_cdntoken\file_system' tool_objectfs
+        ;;
+    esac
+    echo "objectfs-configure: applied (method=$METHOD)"

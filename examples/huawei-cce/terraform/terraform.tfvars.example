@@ -1,0 +1,41 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. Provider credentials come
+# from the environment, NOT this file:
+#   export HW_ACCESS_KEY=...   export HW_SECRET_KEY=...
+
+# --- Region / AZ (defaults are AP-Jakarta) -----------------------------------
+# region            = "ap-southeast-4"
+# availability_zone = "ap-southeast-4a"
+
+# --- Reuse existing shared resources (defaults already target your account) ---
+# create_enterprise_project = false   # reuse "rahadiangg"
+# create_vpc                = false   # reuse "vpc-rahadiangg"
+# create_dns_zone           = false   # reuse "onhuawei.cloud."
+
+# A fresh subnet is created in the VPC by default — pick a FREE range inside it:
+subnet_cidr    = "192.168.64.0/24"
+subnet_gateway = "192.168.64.1"
+
+# --- TLS: reuse the SCM certificate you already pushed for onhuawei.cloud ------
+existing_scm_certificate_id = "REPLACE_SCM_CERT_ID"
+
+# --- Secrets (NO defaults; keep them only in the git-ignored terraform.tfvars) -
+node_password     = "REPLACE_STRONG_PASSWORD"
+rds_root_password = "REPLACE_STRONG_PASSWORD"
+db_user_password  = "REPLACE_STRONG_PASSWORD"
+redis_password    = "REPLACE_STRONG_PASSWORD"
+
+# --- OBS ---------------------------------------------------------------------
+obs_bucket_name = "REPLACE_GLOBALLY_UNIQUE_BUCKET"
+# Reuse your account AK/SK for OBS (or set create_obs_user = true to mint a scoped one):
+existing_s3_access_key = "REPLACE_AK"
+existing_s3_secret_key = "REPLACE_SK"
+
+# --- CDN Method-A signing key (16-32 alphanumeric) ---------------------------
+# MUST equal the chart's cdn-signing-key Secret and the CDN console value.
+cdn_signing_key = "REPLACE16TO32ALNUMKEY"
+
+# --- Optional overrides ------------------------------------------------------
+# node_flavor   = "s6.xlarge.2"
+# node_count    = 2
+# rds_pg_version = "16"
+# dcs_capacity   = 1

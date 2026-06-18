@@ -36,7 +36,7 @@ many PVCs — also the cost-efficient choice).
 kubectl apply -f examples/huawei-cce/sfsturbo-subpath-storageclass.yaml
 
 # 2. Credential Secret (no secrets live in the values file)
-#    Include cdn-signing-key ONLY if objectfs.cdn.enabled (it is, in this example).
+#    Include cdn-signing-key ONLY for delivery.method=tokena (it is, in this example).
 kubectl -n moodle create secret generic moodle-secrets --create-namespace \
   --from-literal=db-password=... --from-literal=redis-password=... \
   --from-literal=admin-password=... \
@@ -50,31 +50,29 @@ helm upgrade --install moodle charts -n moodle --create-namespace \
 
 ## CDN delivery (Huawei CDN Token Auth, Method A)
 
-This example enables `objectfs.cdn` so file downloads (PDF/Word/Excel/media) are
-served from **Huawei Cloud CDN** in front of the **private** OBS bucket — cached
-at the edge, with the OBS bucket staying private and links expiring.
+This example sets `objectfs.delivery.method: tokena` so file downloads
+(PDF/Word/Excel/media) are served from **Huawei Cloud CDN** in front of the
+**private** OBS bucket — cached at the edge, bucket private, links expiring.
 
 > Full rationale, architecture, and operations/troubleshooting are in
 > **[docs/cdn.md](../../docs/cdn.md)**. The checklist below is the Huawei-specific quick path.
 
-**Image requirement:** use the **`-cdntoken`** image variant (built with
-`--build-arg INCLUDE_CDN_PLUGIN=true`). The base image lacks the signer plugin
-and pods will fail to boot if `objectfs.cdn.enabled` is true.
+**Image requirement:** none special — the CDN signer plugin is baked into every
+image and stays inert until `objectfs.delivery.method: tokena`. Use the current tag.
 
 ```bash
-# Build both variants from the one Dockerfile (run from repo root):
+# CI builds/pushes on an image/v<moodle>-r<rev> tag (see docs/releasing.md).
+# Manual build to Huawei SWR (attestations off — SWR rejects them):
 docker buildx build --provenance=false --sbom=false \
-  -t <reg>/moodle-objectfs:4.5.11-5 --push .
-docker buildx build --provenance=false --sbom=false --build-arg INCLUDE_CDN_PLUGIN=true \
-  -t <reg>/moodle-objectfs:4.5.11-5-cdntoken --push .
+  -t <reg>/moodle:4.5.11-r0 --push .
 ```
 
 **CDN console checklist** (the chart cannot do this — it's cloud config):
-1. Create the acceleration domain (`objectfs.cdn.domain`) + bind an HTTPS cert; force HTTPS.
+1. Create the acceleration domain (`objectfs.delivery.tokena.domain`) + bind an HTTPS cert; force HTTPS.
 2. Origin = the OBS bucket; turn **OBS Pull Authentication ON** (bucket stays private).
 3. Enable **Token Authentication, Signing Method A**: signing key == the Secret's
-   `cdn-signing-key`; validity window == `objectfs.cdn.validity` (1800s here);
-   parameter name == `auth_key`; **Encryption Algorithm == `objectfs.cdn.algorithm`**
+   `cdn-signing-key`; validity window == `objectfs.delivery.tokena.validity` (1800s here);
+   parameter name == `auth_key`; **Encryption Algorithm == `objectfs.delivery.tokena.algorithm`**
    (SHA256 recommended — must match exactly or every request 403s).
 4. **Cache key: IGNORE the `auth_key` parameter** — otherwise every user's signed
    URL is a distinct cache key and the cache (and egress offload) is defeated.

@@ -1,0 +1,10 @@
+# Never commit state, real var files, or generated artifacts.
+*.tfvars
+!*.tfvars.example
+*.tfstate
+*.tfstate.*
+.terraform/
+crash.log
+crash.*.log
+generated-values.yaml
+generated-storageclass.yaml

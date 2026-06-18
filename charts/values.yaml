@@ -6,7 +6,10 @@
 # in production; the inline `auth.*` fields exist only for local/dev.
 # =============================================================================
 
-nameOverride: ""
+# The chart is named "moodle-chart" (so it publishes to docker.io/rahadiangg/
+# moodle-chart), but resources/labels should read "moodle". nameOverride keeps
+# them stable regardless of the chart name; override if you want a different prefix.
+nameOverride: "moodle"
 fullnameOverride: ""
 
 # -----------------------------------------------------------------------------
@@ -22,10 +25,10 @@ moodle:
   disablePluginInstaller: true
 
 image:
-  # The custom Moodle+ObjectFS image you built and pushed to your registry.
-  # Build: docker buildx build --platform linux/amd64 -t <repo>:<tag> --push image/
-  repository: REPLACE_REGISTRY/moodle-objectfs
-  tag: "4.5.11-2"           # immutable tag; never 'latest'
+  # Published Moodle+ObjectFS image (CDN signer baked in, inert unless cdn.enabled).
+  # CI builds/pushes it on an `image/v<moodle>-r<rev>` tag; see docs/releasing.md.
+  repository: docker.io/rahadiangg/moodle
+  tag: "4.5.11-r0"          # immutable tag; never 'latest'
   pullPolicy: IfNotPresent
   pullSecrets: []           # e.g. [registry-cred] — dockerconfigjson Secret name(s)
 
@@ -146,34 +149,50 @@ objectfs:
   bucket: "moodle-filedir"
   region: "us-east-1"
   endpoint: ""                        # S3 endpoint, e.g. https://s3.example.com (blank = AWS)
-  sizeThreshold: 1048576              # bytes; push files larger than this to storage
+  # Minimum file size (bytes) before a file is offloaded to object storage.
+  # UNSET (default) = auto: 0 (offload ALL files, so everything is served via the
+  # CDN) for delivery.method cloudfront/tokena; 1048576 (1 MiB) for s3/streaming.
+  # Set an explicit value to override (0 is honored). Raising it while using a CDN
+  # keeps small files on local storage and OFF the CDN — not recommended.
+  sizeThreshold:                      # e.g. 1048576
+  minimumAge: 600                     # seconds after upload before a file is migrated to storage/CDN (lower = faster CDN, riskier mid-write)
   deleteLocal: 1                      # reclaim shared-storage space after a successful push
   enableTasks: 1                      # background push/pull/delete scheduled tasks
-  signingMethod: "s3"                 # presigned URL method: s3 | cf (CloudFront)
   existingSecret: ""                  # keys: s3-access-key, s3-secret-key
-  # Presigned URLs: clients fetch files directly from storage (302 redirect) instead
-  # of streaming through the web pods. Big win for large-file bandwidth at scale.
-  presignedUrls:
-    enabled: false
-    minFileSize: 0                    # bytes; only redirect files >= this size (0 = all)
-    expiry: 7200                      # seconds the signed URL stays valid
+
+  # ---------------------------------------------------------------------------
+  # How file downloads are served. ONE selector — pick the path that fits your
+  # infrastructure. All signers are baked into every image; this just decides
+  # which one is active (and is mutually exclusive by construction).
+  #   streaming  - files stream through the web pods (no presigned URLs).        [default]
+  #   s3         - presigned S3 URLs: clients fetch directly from the bucket/endpoint (302).
+  #   cloudfront - AWS CloudFront RSA-signed URLs (native ObjectFS 'cf' signing).
+  #   tokena     - Method-A token-auth CDN (Huawei/Alibaba/Tencent), via local_objectfs_cdntoken.
+  # See docs/cdn.md for the full guide and per-method console setup.
+  # ---------------------------------------------------------------------------
+  delivery:
+    method: streaming
+    # Shared presign tuning (applies to s3 / cloudfront / tokena; ignored for streaming).
+    minFileSize: 0                    # bytes; only sign/redirect files >= this size (0 = all)
+    expiry: 7200                      # seconds a signed URL stays valid (s3 + cloudfront)
     whitelist: "*"                    # file types eligible for redirect ('*' = all)
-  # CDN token-auth delivery (provider-neutral, OPT-IN, default off). Redirects
-  # downloads to a CDN that signs URLs with an auth_key the edge validates
-  # (Method A: works for Huawei/Alibaba/Tencent CDN). Caches well + offloads
-  # origin egress while keeping the bucket private and links expiring.
-  # REQUIRES an image built with --build-arg INCLUDE_CDN_PLUGIN=true (the
-  # "-cdntoken" variant); enabling this on the base image fails at boot.
-  cdn:
-    enabled: false
-    domain: ""                        # CDN/acceleration domain host, e.g. cdn.example.com
-    scheme: "https"                   # https | http
-    signingMethod: "tokenA"           # CDN token scheme (Method A: auth_key=ts-rand-uid-hash)
-    algorithm: "sha256"               # hash for auth_key: sha256 (recommended) | md5 — MUST match the CDN
-    authParam: "auth_key"             # query param the CDN expects
-    validity: 1800                    # seconds; MUST equal the CDN-configured validity window
-    uid: "0"                          # Method-A uid field (usually 0)
-    existingSecret: ""                # holds key 'cdn-signing-key'; falls back to objectfs/auth secret
+
+    # method: cloudfront — AWS CloudFront with a trusted key group.
+    cloudfront:
+      domain: ""                      # distribution domain, e.g. d111abcdef8.cloudfront.net
+      keyPairId: ""                   # CloudFront public key / key-pair ID, e.g. K2JCJMDEHXQW5F
+      existingSecret: ""              # holds key 'cloudfront-private-key' (PEM); falls back to objectfs/auth secret
+
+    # method: tokena — provider-neutral CDN that signs URLs with an auth_key the
+    # edge validates. Caches well + offloads origin egress, bucket stays private.
+    tokena:
+      domain: ""                      # CDN/acceleration domain host, e.g. cdn.example.com
+      scheme: "https"                 # https | http
+      algorithm: "sha256"             # hash for auth_key: sha256 (recommended) | md5 — MUST match the CDN
+      authParam: "auth_key"           # query param the CDN expects
+      validity: 1800                  # seconds; MUST equal the CDN-configured validity window
+      uid: "0"                        # Method-A uid field (usually 0)
+      existingSecret: ""              # holds key 'cdn-signing-key'; falls back to objectfs/auth secret
 
 # -----------------------------------------------------------------------------
 # Shared moodledata (ReadWriteMany) — REQUIRED even with ObjectFS.
@@ -261,7 +280,8 @@ auth:
   adminEmail: "admin@example.com"
   s3AccessKey: ""
   s3SecretKey: ""
-  cdnSigningKey: ""                   # CDN token-auth signing key (only if objectfs.cdn.enabled)
+  cdnSigningKey: ""                   # token-auth signing key (only if delivery.method=tokena)
+  cloudfrontPrivateKey: ""            # CloudFront private key PEM (only if delivery.method=cloudfront)
 
 # -----------------------------------------------------------------------------
 # Phase-2 toggles (stubbed; default off)

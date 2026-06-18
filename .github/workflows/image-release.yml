@@ -1,0 +1,122 @@
+# Image release — fires on a tag like `image/v4.5.11-r0`.
+# Builds the single Moodle+ObjectFS image (CDN signer baked in) for amd64+arm64,
+# runs PHPUnit as a gate, then pushes the immutable tag plus advance-only rolling
+# aliases (4.5.11, 4.5, 4) to docker.io/rahadiangg/moodle. See docs/releasing.md.
+name: image-release
+
+on:
+  push:
+    tags:
+      - 'image/v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-release-${{ github.ref }}
+  cancel-in-progress: false        # never interrupt an in-flight release
+
+env:
+  IMAGE: docker.io/rahadiangg/moodle
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out (full history for tag-based alias computation)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Verify Docker Hub credentials are configured
+        env:
+          U: ${{ secrets.DOCKERHUB_USERNAME }}
+          T: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "${U:-}" ] || [ -z "${T:-}" ]; then
+            echo "::error::Missing DOCKERHUB_USERNAME / DOCKERHUB_TOKEN repo secrets."
+            exit 1
+          fi
+
+      - name: Parse & validate tag, compute advance-only aliases
+        id: meta
+        run: |
+          set -euo pipefail
+          ref="${GITHUB_REF_NAME}"     # e.g. image/v4.5.11-r0
+          if [[ ! "$ref" =~ ^image/v([0-9]+)\.([0-9]+)\.([0-9]+)-r([0-9]+)$ ]]; then
+            echo "::error::Bad image tag '$ref'. Expected image/v<major>.<minor>.<patch>-r<rev>, e.g. image/v4.5.11-r0."
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"; MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"; REV="${BASH_REMATCH[4]}"
+          MOODLE="${MAJOR}.${MINOR}.${PATCH}"
+          VER="${MOODLE}-r${REV}"
+
+          # All released image versions (incl. this just-pushed tag), normalized
+          # 4.5.11-r3 -> 4.5.11.3 so `sort -V` orders them numerically.
+          mapfile -t all < <(git tag -l 'image/v*' \
+            | sed -E 's#^image/v##' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$' || true)
+          cur="${VER/-r/.}"
+          ismax() {  # args: regex -> is current the max version matching it?
+            local re="$1" mx
+            mx="$(printf '%s\n' "${all[@]}" | grep -E "$re" | sed 's/-r/./' | sort -V | tail -1 || true)"
+            [ "$cur" = "$mx" ]
+          }
+
+          tags="${IMAGE}:${VER}"                                   # immutable, always
+          ismax "^${MAJOR}\.${MINOR}\.${PATCH}-r[0-9]+$" && tags+=$'\n'"${IMAGE}:${MOODLE}"
+          ismax "^${MAJOR}\.${MINOR}\.[0-9]+-r[0-9]+$"   && tags+=$'\n'"${IMAGE}:${MAJOR}.${MINOR}"
+          ismax "^${MAJOR}\.[0-9]+\.[0-9]+-r[0-9]+$"     && tags+=$'\n'"${IMAGE}:${MAJOR}"
+          # No 'latest' — ambiguous once a second Moodle line exists.
+
+          echo "moodle=$MOODLE"  >> "$GITHUB_OUTPUT"
+          echo "ver=$VER"        >> "$GITHUB_OUTPUT"
+          { echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          echo "Will publish:"; echo "$tags"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Pre-flight — base image must publish linux/arm64
+        run: |
+          set -euo pipefail
+          base="erseco/alpine-moodle:v${{ steps.meta.outputs.moodle }}"
+          if ! docker buildx imagetools inspect "$base" | grep -qi 'linux/arm64'; then
+            echo "::error::$base has no linux/arm64 manifest — multi-arch build would fail."
+            echo "::error::Either drop arm64 from this workflow or pick a base tag that has it."
+            exit 1
+          fi
+
+      - name: Immutability guard — refuse to overwrite an existing immutable tag
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.ver }}" >/dev/null 2>&1; then
+            echo "::error::${IMAGE}:${{ steps.meta.outputs.ver }} already exists. Bump -r<rev> instead of overwriting."
+            exit 1
+          fi
+
+      - name: PHPUnit gate (CDN signer plugin)
+        run: bash scripts/run-plugin-tests.sh
+
+      - name: Build & push (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            MOODLE_IMAGE_TAG=v${{ steps.meta.outputs.moodle }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
