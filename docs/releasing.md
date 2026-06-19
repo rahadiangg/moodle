@@ -7,8 +7,9 @@ Two deliverables ship on **independent clocks**, each from its own git tag:
 | Image       | `image/v<moodle>-r<rev>` | `image-release.yml`  | `docker.io/rahadiangg/moodle`               |
 | Helm chart  | `chart/v<semver>`        | `chart-release.yml`  | `oci://docker.io/rahadiangg/moodle-chart`   |
 
-Every push/PR (no tag) runs `ci.yml` — lint, render, build (no push), PHPUnit — so
-tags only ever release already-validated code.
+Every push/PR (no tag) runs `ci.yml` — lint, render, build (no push) — so tags only
+ever release already-validated code. (The CDN plugin's PHPUnit suite runs in its own
+repo's CI, not here.)
 
 ## Why image version ≠ chart version
 
@@ -83,7 +84,7 @@ Bump rules:
    tweaks); keeping its `ARG MOODLE_IMAGE_TAG` default current is nice for local
    builds but not required for CI.
 2. Tag and push: `git tag image/v4.5.12-r0 && git push origin image/v4.5.12-r0`.
-3. CI builds amd64+arm64, runs PHPUnit, pushes `4.5.12-r0` + advance-only aliases.
+3. CI builds amd64, pushes `4.5.12-r0` + advance-only aliases.
 
 **Bless it into the chart** (the manual link between the two clocks):
 

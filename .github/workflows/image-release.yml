@@ -1,7 +1,8 @@
 # Image release — fires on a tag like `image/v4.5.11-r0`.
-# Builds the single Moodle+ObjectFS image (CDN signer baked in) for amd64+arm64,
-# runs PHPUnit as a gate, then pushes the immutable tag plus advance-only rolling
-# aliases (4.5.11, 4.5, 4) to docker.io/rahadiangg/moodle. See docs/releasing.md.
+# Builds the single Moodle+ObjectFS image (CDN signer baked in) for amd64, then
+# pushes the immutable tag plus advance-only rolling aliases (4.5.11, 4.5, 4) to
+# docker.io/rahadiangg/moodle. amd64-only matches the base image's primary arch and
+# Huawei CCE x86 nodes; no QEMU/arm64 emulation. See docs/releasing.md.
 name: image-release
 
 on:
@@ -76,7 +77,6 @@ jobs:
           { echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
           echo "Will publish:"; echo "$tags"
 
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
@@ -84,16 +84,6 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Pre-flight — base image must publish linux/arm64
-        run: |
-          set -euo pipefail
-          base="erseco/alpine-moodle:v${{ steps.meta.outputs.moodle }}"
-          if ! docker buildx imagetools inspect "$base" | grep -qi 'linux/arm64'; then
-            echo "::error::$base has no linux/arm64 manifest — multi-arch build would fail."
-            echo "::error::Either drop arm64 from this workflow or pick a base tag that has it."
-            exit 1
-          fi
 
       - name: Immutability guard — refuse to overwrite an existing immutable tag
         run: |
@@ -103,12 +93,12 @@ jobs:
             exit 1
           fi
 
-      - name: Build & push (amd64 + arm64)
+      - name: Build & push (amd64)
         uses: docker/build-push-action@v6
         with:
           context: .
           target: runtime
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
           provenance: true
           sbom: true
