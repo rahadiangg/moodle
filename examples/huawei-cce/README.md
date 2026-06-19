@@ -64,7 +64,7 @@ image and stays inert until `objectfs.delivery.method: tokena`. Use the current 
 # CI builds/pushes on an image/v<moodle>-r<rev> tag (see docs/releasing.md).
 # Manual build to Huawei SWR (attestations off — SWR rejects them):
 docker buildx build --provenance=false --sbom=false \
-  -t <reg>/moodle:4.5.11-r0 --push .
+  -t <reg>/moodle:4.5.11-r1 --push .
 ```
 
 **CDN console checklist** (the chart cannot do this — it's cloud config):

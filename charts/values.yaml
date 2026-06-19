@@ -28,7 +28,7 @@ image:
   # Published Moodle+ObjectFS image (CDN signer baked in, inert unless cdn.enabled).
   # CI builds/pushes it on an `image/v<moodle>-r<rev>` tag; see docs/releasing.md.
   repository: docker.io/rahadiangg/moodle
-  tag: "4.5.11-r0"          # immutable tag; never 'latest'
+  tag: "4.5.11-r1"          # immutable tag; never 'latest'
   pullPolicy: IfNotPresent
   pullSecrets: []           # e.g. [registry-cred] — dockerconfigjson Secret name(s)
 

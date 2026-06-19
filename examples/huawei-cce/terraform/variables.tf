@@ -331,5 +331,5 @@ variable "image_repository" {
 }
 variable "image_tag" {
   type    = string
-  default = "4.5.11-r0"
+  default = "4.5.11-r1"
 }

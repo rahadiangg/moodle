@@ -20,7 +20,7 @@ You need:
 - An **image** — use the published `docker.io/rahadiangg/moodle` (CI builds it; see
   [../docs/releasing.md](../docs/releasing.md)) or build your own from the repo root:
   ```bash
-  docker buildx build --platform linux/amd64 -t <repo>:4.5.11-r0 --push .
+  docker buildx build --platform linux/amd64 -t <repo>:4.5.11-r1 --push .
   # Huawei SWR: add  --provenance=false --sbom=false
   ```
 
