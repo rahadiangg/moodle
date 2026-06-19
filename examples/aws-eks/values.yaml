@@ -12,7 +12,7 @@ image:
   # ECR repository of your built image (mirror of docker.io/rahadiangg/moodle, or
   # your own build). The CDN signer is baked in everywhere — no special variant.
   repository: "REPLACE_ACCOUNT.dkr.ecr.REPLACE_REGION.amazonaws.com/moodle"
-  tag: "4.5.11-r0"
+  tag: "4.5.11-r1"
 
 site:
   url: "https://moodle.example.com"

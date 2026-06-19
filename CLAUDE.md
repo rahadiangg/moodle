@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A cloud-agnostic way to run **Moodle 4.5 LTS** on Kubernetes. Two deliverables:
 
-1. A **container image** (`Dockerfile`) — `erseco/alpine-moodle` + the Catalyst ObjectFS plugin (offloads files to S3-compatible storage) + `local_aws` (AWS SDK) + an in-tree CDN signer plugin (always baked, inert until enabled via the chart). Single image, no variants.
+1. A **container image** (`Dockerfile`) — `erseco/alpine-moodle` + the Catalyst ObjectFS plugin (offloads files to S3-compatible storage) + `local_aws` (AWS SDK) + the CDN signer plugin (`local_objectfs_cdn`, cloned from [its own repo](https://github.com/rahadiangg/moodle-local_objectfs_cdn) at the pinned `CDNPLUGIN_REF` tag; always baked, inert until enabled via the chart). Single image, no variants.
 2. A **Helm chart** (`charts/`) that deploys it.
 
 The chart never contains provider-specific template logic. Cloud specifics (load balancer, storage class, registry, object-store endpoint) go through plain values + annotations; ready overlays live in `examples/<cloud>/`. Keep it that way.
@@ -29,14 +29,12 @@ helm template moodle charts -f examples/aws-eks/values.yaml
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
   -t <registry>/moodle:4.5.11-r0 --push .
 
-# Run the CDN signer plugin's PHPUnit suite (builds a throwaway --target test
-# image + ephemeral Postgres; production image untouched). Run from repo root.
-bash scripts/run-plugin-tests.sh
-# Pass extra phpunit args through, e.g. a single test:
-bash scripts/run-plugin-tests.sh --filter test_methoda_authkey
+# The CDN signer plugin (local_objectfs_cdn) lives in its own repo with its own
+# PHPUnit suite + CI: https://github.com/rahadiangg/moodle-local_objectfs_cdn
+# (run `bash scripts/test.sh [moodle|iomad]` there to test against both distros).
 ```
 
-There is no chart-side test framework beyond `helm lint`/`helm template` and `helm test moodle` (the in-cluster smoke test under `charts/templates/tests/`). PHPUnit only covers the in-tree CDN plugin.
+There is no chart-side test framework beyond `helm lint`/`helm template` and `helm test moodle` (the in-cluster smoke test under `charts/templates/tests/`). The CDN plugin's PHPUnit suite lives in its own repo, not here.
 
 ## Architecture
 
@@ -63,23 +61,23 @@ Mounted at `/scripts`, **static** (no Helm templating inside the shell bodies �
 - `objectfs-configure.sh` — runs **once** in the configure Job; `moosh config-set` for all ObjectFS + CDN settings. Switches the active `filesystem` class **last**, after all settings exist.
 - `wait-for-schema.sh` — the init-container gate; uses the `pgsql` extension (image ships `pgsql`, not `pdo_pgsql`) and no Moodle bootstrap (config.php doesn't exist yet).
 
-### CDN signer plugin (`local/objectfs_cdntoken/`)
-Provider-neutral Moodle local plugin for **Method-A token-auth** signed CDN URLs over a private bucket. It does **not** fork ObjectFS — `classes/file_system.php` subclasses `\tool_objectfs\s3_file_system` and swaps in `classes/client.php`, which overrides `generate_presigned_url()` to emit a CDN signed URL instead of an S3 presigned one. On any misconfig the signer throws and ObjectFS falls back to streaming through PHP (downloads degrade, don't break).
+### CDN signer plugin (external repo `local_objectfs_cdn`, baked at `local/objectfs_cdn/`)
+Lives in its own repo ([moodle-local_objectfs_cdn](https://github.com/rahadiangg/moodle-local_objectfs_cdn)), cloned into the image by the `Dockerfile` at the pinned `CDNPLUGIN_REF` tag. Provider-neutral Moodle local plugin for **Method-A token-auth** signed CDN URLs over a private bucket. It does **not** fork ObjectFS — `classes/file_system.php` subclasses `\tool_objectfs\s3_file_system` and swaps in `classes/client.php`, which overrides `generate_presigned_url()` to emit a CDN signed URL instead of an S3 presigned one. On any misconfig the signer throws and ObjectFS falls back to streaming through PHP (downloads degrade, don't break).
 
 Hard-pinned to ObjectFS branch `MOODLE_404_STABLE` because it depends on `s3\client::generate_presigned_url()` and `object_file_system::initialise_external_client()`. The PHPUnit suite has an **API-drift guard** that fails if a future ObjectFS release changes those signatures — if that test breaks after a branch bump, the subclass contract changed, not the test.
 
-Works with Method-A CDNs (Huawei, Alibaba, likely Tencent). NOT CloudFront — that uses RSA key-pair signing; use ObjectFS's native `signingmethod=cf` instead. To add another A-type CDN, follow the 4-step recipe in `local/objectfs_cdntoken/README.md` (add `signingmethod` option, add a helper next to `methoda_authkey()`, branch in `generate_presigned_url()`, add a test).
+Works with Method-A CDNs (Huawei, Alibaba, likely Tencent). NOT CloudFront — that uses RSA key-pair signing; use ObjectFS's native `signingmethod=cf` instead. To add another A-type CDN, follow the 4-step recipe in the plugin repo's README (add `signingmethod` option, add a helper next to `methoda_authkey()`, branch in `generate_presigned_url()`, add a test), then bump `CDNPLUGIN_REF` here.
 
 ## Dockerfile specifics worth knowing
 - The image **templatizes the PHP-FPM pool** (`pm`, `pm.max_children`, `pm.max_requests`) into `${...}` placeholders that the erseco entrypoint fills via `envsubst` at boot — this is the per-pod connection-storm lever, set from the chart's `php.*` values. ENV defaults (`ondemand`/`100`/`2000`) preserve stock behavior.
 - It **patches the upstream install script** to quote human-input args (`--fullname`, `--adminpass`, etc.) so a site name with spaces doesn't break first install. Both patches have `grep` guards that fail the build if upstream renames the target — don't remove the guards.
-- A separate `--target test` stage adds composer + Postgres client on top of the runtime stage (which already carries the CDN plugin) for PHPUnit. Never push the test stage.
+- The CDN signer plugin is **git-cloned at a pinned tag** (`CDNPLUGIN_REF`, default `v1.0.0`), the same way ObjectFS/`local_aws` are — not `COPY`ed from the build context. Build-time `test -f` guards fail the build if the clone didn't land. Bump `CDNPLUGIN_REF` to ship a new plugin version.
 
 ## Adding a Moodle plugin
 
 **Don't use the dashboard's "upload ZIP" page** — it writes code to one ephemeral pod, lost on restart and absent from other replicas. Bake the code into the image instead.
 
-1. Add the code under its plugin-type dir (`mod/`, `local/`, `blocks/`, `admin/tool/`, …) in the `Dockerfile`: `git clone` a third-party plugin (like ObjectFS), or `COPY` your own (like `objectfs_cdntoken`). Pin to a Moodle 4.5-compatible branch.
+1. Add the code under its plugin-type dir (`mod/`, `local/`, `blocks/`, `admin/tool/`, …) in the `Dockerfile`: `git clone` the plugin from its repo (like ObjectFS, or our own `local_objectfs_cdn`), pinned to a Moodle 4.5-compatible branch/tag. (`COPY` only if the code must live in this repo's build context.)
 2. Bump the image tag and `helm upgrade --set image.tag=<new>`. This re-fires `job-db-migrate`, which runs `upgrade.php` to register the plugin and create its tables, then rolls the pods.
 
 Rolling pods alone isn't enough — only `helm upgrade` runs the DB migration. It's safe for the running site: installs are additive, and if the migrate Job fails the upgrade stops with old pods still serving.
@@ -96,5 +94,5 @@ The dashboard installer is disabled by default (`moodle.disablePluginInstaller`,
 - `charts/README.md` — full chart config reference + local end-to-end test (MinIO as S3 stand-in).
 - `docs/cdn.md` — authoritative CDN guide (why, architecture, console setup, ops).
 - `docs/releasing.md` — CI/CD: image & chart tag scheme, rolling aliases, release flow.
-- `local/objectfs_cdntoken/README.md` — plugin-level reference.
+- [moodle-local_objectfs_cdn](https://github.com/rahadiangg/moodle-local_objectfs_cdn) — the CDN signer plugin (separate repo): plugin-level reference, baked via `CDNPLUGIN_REF`.
 - `CONTRIBUTING.md` — dev setup, test commands, conventions.

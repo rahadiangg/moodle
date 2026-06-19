@@ -103,9 +103,6 @@ jobs:
             exit 1
           fi
 
-      - name: PHPUnit gate (CDN signer plugin)
-        run: bash scripts/run-plugin-tests.sh
-
       - name: Build & push (amd64 + arm64)
         uses: docker/build-push-action@v6
         with:

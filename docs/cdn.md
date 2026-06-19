@@ -15,7 +15,7 @@ exclusive). Pick the row that matches your infrastructure:
 | `streaming` *(default)* | Files stream through the web pods | No object-store offload, or smallest setup |
 | `s3` | Presigned S3 URLs (302 straight to the bucket/endpoint) | Any S3-compatible store, no CDN |
 | `cloudfront` | AWS CloudFront RSA-signed URLs (native ObjectFS) | You're on AWS + CloudFront — see [CloudFront](#cloudfront-method-cloudfront) |
-| `tokena` | Method-A token-auth CDN via [`local_objectfs_cdntoken`](../local/objectfs_cdntoken/README.md) | Huawei / Alibaba / Tencent (and similar A-type CDNs) |
+| `tokena` | Method-A token-auth CDN via [`local_objectfs_cdn`](https://github.com/rahadiangg/moodle-local_objectfs_cdn) | Huawei / Alibaba / Tencent (and similar A-type CDNs) |
 
 The rest of this guide covers the two CDN paths.
 
@@ -90,7 +90,7 @@ patch it.
 | Patch the cloned source at build time | ❌ re-apply on every upgrade; fragile |
 | **Separate plugin that `extends` ObjectFS classes** | ✅ chosen |
 
-`local_objectfs_cdntoken` extends `\tool_objectfs\local\store\s3\client` and
+`local_objectfs_cdn` extends `\tool_objectfs\local\store\s3\client` and
 `\tool_objectfs\s3_file_system`, overriding **one** method (`generate_presigned_url`)
 to emit a CDN token URL; everything else (upload, verify, streaming, presigned
 gating) is inherited from vanilla ObjectFS. Tradeoff: it depends on ObjectFS's
@@ -249,31 +249,35 @@ CDN URL the edge serves:
 ```bash
 kubectl exec -n moodle deploy/moodle-web -c moodle -- \
   sh -c 'cd /var/www/html && moosh -n config-get tool_objectfs filesystem'
-#  expect: \local_objectfs_cdntoken\file_system
+#  expect: \local_objectfs_cdn\file_system
 ```
 
 ## Operations & troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| Pods crash on boot after enabling CDN (`\local_objectfs_cdntoken\file_system` missing) | You're on a pre-merge image without the signer. Move to a current image tag — the plugin is baked into every image now. |
+| Pods crash on boot after enabling CDN (`\local_objectfs_cdn\file_system` missing) | You're on a pre-merge image without the signer. Move to a current image tag — the plugin is baked into every image now. |
 | Every request 403s (token-auth) | Algorithm mismatch (CDN vs `objectfs.delivery.tokena.algorithm`), wrong key, or wrong validity. After changing the CDN algorithm, allow ~1 min propagation. |
 | Every request 403s (CloudFront) | Key-pair ID not in a trusted key group on the distribution, or the private key in `cloudfront-private-key` doesn't match the uploaded public key. |
 | No edge caching / high origin egress | CDN cache key still includes `auth_key`. Set URL-parameter filtering to **ignore `auth_key`**. |
 | Downloads named by a hash, not the real filename | Token auth has no per-request `Content-Disposition`; set object `Content-Disposition` at upload time if needed. Accepted default. |
 | "Moodle upgrade pending, cannot manage tasks" after deploying a new plugin version | Run `php admin/cli/purge_caches.php` (the migrate hook installs the plugin; a cached `allversionshash` can linger). |
 | Rolling upgrade stuck (new pod `Pending`) | `hard` pod anti-affinity + `maxUnavailable:0` when **web replicas == nodes** leaves the surge pod nowhere to schedule. Keep **nodes > web replicas** in production, or use `web.podAntiAffinity: soft`. |
-| ObjectFS admin "presigned URL test" page works | Yes — a compat shim (`\local_objectfs_cdntoken\file_system\client`) makes ObjectFS's admin/check pages resolve our client. File **serving** never depended on it. |
+| ObjectFS admin "presigned URL test" page works | Yes — a compat shim (`\local_objectfs_cdn\file_system\client`) makes ObjectFS's admin/check pages resolve our client. File **serving** never depended on it. |
 | **Rollback** | Set `objectfs.delivery.method: streaming` (or `s3`), then `helm upgrade`. No image change needed; ObjectFS reverts to PHP/presigned serving. |
 
 ## Extending to another CDN
 
-The signing math is isolated, so adding a provider needs **no fork**:
+The CDN signer is a standalone plugin
+([`moodle-local_objectfs_cdn`](https://github.com/rahadiangg/moodle-local_objectfs_cdn));
+its signing math is isolated, so adding a provider needs **no fork**. In that repo:
 
-1. Add an option to the `signingmethod` select in `local/objectfs_cdntoken/settings.php`.
+1. Add an option to the `signingmethod` select in `settings.php`.
 2. Add a static helper next to `methoda_authkey()` in `classes/client.php`.
 3. Branch on it in `generate_presigned_url()`.
 4. Mirror a case in `tests/client_test.php`.
+
+To ship it here, bump `CDNPLUGIN_REF` in the `Dockerfile` to the new plugin tag.
 
 ## Limitations
 

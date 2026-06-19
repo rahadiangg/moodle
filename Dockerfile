@@ -28,6 +28,13 @@ FROM erseco/alpine-moodle:${MOODLE_IMAGE_TAG} AS runtime
 ARG OBJECTFS_BRANCH=MOODLE_404_STABLE
 ARG LOCALAWS_BRANCH=master
 
+# CDN signer plugin — a standalone, open-source plugin repo, pinned to a release
+# tag. Subclasses ObjectFS (no patch to it); inert until the Helm chart activates
+# it (objectfs.delivery.method=tokena). Repo:
+#   https://github.com/rahadiangg/moodle-local_objectfs_cdn
+ARG CDNPLUGIN_REPO=https://github.com/rahadiangg/moodle-local_objectfs_cdn.git
+ARG CDNPLUGIN_REF=v1.0.0
+
 # Moodle 4.5 code root (admin/tool, local, lib/setup.php live directly here).
 ARG MOODLE_WWWROOT=/var/www/html
 
@@ -45,28 +52,27 @@ RUN set -eux; \
         https://github.com/catalyst/moodle-local_aws.git \
         "${MOODLE_WWWROOT}/local/aws"; \
     \
+    # CDN signer plugin: external repo, pinned tag. Subclasses ObjectFS (no patch);
+    # inert until the chart activates it (objectfs.delivery.method=tokena).
+    git clone --depth 1 --branch "${CDNPLUGIN_REF}" \
+        "${CDNPLUGIN_REPO}" \
+        "${MOODLE_WWWROOT}/local/objectfs_cdn"; \
+    \
     # Drop VCS metadata and build deps; fix ownership to match the rest of the tree
     rm -rf "${MOODLE_WWWROOT}/admin/tool/objectfs/.git" \
-           "${MOODLE_WWWROOT}/local/aws/.git"; \
+           "${MOODLE_WWWROOT}/local/aws/.git" \
+           "${MOODLE_WWWROOT}/local/objectfs_cdn/.git"; \
     apk del .build-deps; \
     chown -R nobody:nobody \
         "${MOODLE_WWWROOT}/admin/tool/objectfs" \
-        "${MOODLE_WWWROOT}/local/aws"
+        "${MOODLE_WWWROOT}/local/aws" \
+        "${MOODLE_WWWROOT}/local/objectfs_cdn"
 
 # Sanity-check at build time that the plugins landed where Moodle will load them.
 RUN test -f "${MOODLE_WWWROOT}/admin/tool/objectfs/version.php" \
- && test -d "${MOODLE_WWWROOT}/local/aws/sdk"
-
-# CDN token-auth signer plugin (subclasses ObjectFS; no patch to it). Always
-# baked in: the plugin is inert until activated by the Helm chart at deploy time
-# (objectfs.delivery.method=tokena), so shipping it everywhere keeps a single image and
-# makes enabling CDN a pure config change. Source lives in the build context at
-# local/objectfs_cdntoken/.
-COPY local/objectfs_cdntoken/ "${MOODLE_WWWROOT}/local/objectfs_cdntoken/"
-RUN set -eux; \
-    chown -R nobody:nobody "${MOODLE_WWWROOT}/local/objectfs_cdntoken"; \
-    test -f "${MOODLE_WWWROOT}/local/objectfs_cdntoken/classes/client.php"; \
-    test -f "${MOODLE_WWWROOT}/local/objectfs_cdntoken/classes/file_system.php"
+ && test -d "${MOODLE_WWWROOT}/local/aws/sdk" \
+ && test -f "${MOODLE_WWWROOT}/local/objectfs_cdn/classes/client.php" \
+ && test -f "${MOODLE_WWWROOT}/local/objectfs_cdn/classes/file_system.php"
 
 # -----------------------------------------------------------------------------
 # Templatize the PHP-FPM pool so the Helm chart can tune it per pod (this is the
@@ -115,19 +121,8 @@ USER nobody
 # docs/releasing.md. Manual build from the project root (cross-build from arm64
 # Macs). Huawei SWR rejects buildx attestation manifests, so disable them there:
 #   docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-#     --target runtime -t <registry>/moodle:4.5.11-r0 --push .
-
-# =============================================================================
-# Test stage (NEVER pushed to a prod registry). Adds composer + Moodle dev deps
-# so PHPUnit can run against the CDN plugin (already present from the runtime
-# stage). Build with:  docker build --target test -t moodle-cdntoken-test .
-# Then run the plugin suite via scripts/run-plugin-tests.sh.
-# =============================================================================
-FROM runtime AS test
-USER root
-ARG MOODLE_WWWROOT=/var/www/html
-# composer + a Postgres client for the test DB; git for composer VCS deps.
-RUN apk add --no-cache composer git postgresql-client
-# Pull Moodle's dev dependencies (PHPUnit etc.) into vendor/.
-RUN cd "${MOODLE_WWWROOT}" && composer install --no-interaction --no-progress
-USER root
+#     -t <registry>/moodle:4.5.11-r1 --push .
+#
+# The CDN signer plugin is developed and tested in its own repo
+# (https://github.com/rahadiangg/moodle-local_objectfs_cdn); its PHPUnit suite +
+# CI live there, so this image no longer carries a test stage.
