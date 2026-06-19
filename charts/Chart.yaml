@@ -12,7 +12,7 @@ description: >-
 type: application
 # Chart version (SemVer) — bump on chart changes. MAJOR tracks the Moodle line:
 # 1.x targets Moodle 4.5, a future 2.x will target Moodle 5.x. See docs/releasing.md.
-version: 1.0.0
+version: 1.1.0
 # Tracks the Moodle/image version this chart targets.
 appVersion: "4.5.11"
 kubeVersion: ">=1.28.0-0"

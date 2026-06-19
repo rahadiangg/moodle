@@ -167,7 +167,7 @@ objectfs:
   #   streaming  - files stream through the web pods (no presigned URLs).        [default]
   #   s3         - presigned S3 URLs: clients fetch directly from the bucket/endpoint (302).
   #   cloudfront - AWS CloudFront RSA-signed URLs (native ObjectFS 'cf' signing).
-  #   tokena     - Method-A token-auth CDN (Huawei/Alibaba/Tencent), via local_objectfs_cdntoken.
+  #   tokena     - Method-A token-auth CDN (Huawei/Alibaba/Tencent), via local_objectfs_cdn.
   # See docs/cdn.md for the full guide and per-method console setup.
   # ---------------------------------------------------------------------------
   delivery:

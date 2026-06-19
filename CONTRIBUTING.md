@@ -18,22 +18,23 @@ docs, examples for other clouds).
 helm lint charts -f <(echo 'auth: {dbPassword: x, adminPassword: x, s3AccessKey: x, s3SecretKey: x}')
 helm template moodle charts -f my-values.yaml
 
-# Build the image (from repo root). Pin the runtime stage — the Dockerfile's last
-# stage is the PHPUnit 'test' stage, which you don't want as your dev image.
-docker build --target runtime -t moodle:dev .
+# Build the image (from repo root).
+docker build -t moodle:dev .
 
 # Local end-to-end: throwaway Postgres + Redis + MinIO (S3 stand-in)
 # — see charts/README.md "Local end-to-end test".
 
-# Run the CDN signer plugin's PHPUnit suite (throwaway test image + Postgres)
-bash scripts/run-plugin-tests.sh
+# The CDN signer plugin (local_objectfs_cdn) is a separate repo with its own
+# PHPUnit suite + CI: https://github.com/rahadiangg/moodle-local_objectfs_cdn
 ```
 
 Before opening a PR:
 - `helm lint charts` passes.
 - `helm template` renders across the toggles you touched (e.g. `objectfs.enabled`,
   `ingress.enabled`, `service.type=LoadBalancer`).
-- If you touched `local/objectfs_cdntoken/`, `bash scripts/run-plugin-tests.sh` passes.
+- Changing the CDN signer means a PR to its own repo
+  ([moodle-local_objectfs_cdn](https://github.com/rahadiangg/moodle-local_objectfs_cdn));
+  to ship it here, bump `CDNPLUGIN_REF` in the `Dockerfile`.
 - Docs/values comments updated for any new/renamed value.
 
 CI (`.github/workflows/ci.yml`) runs these same checks on every PR/push, scoped by

@@ -96,7 +96,7 @@ Start here and follow the link for what you need:
 | **[examples/](examples/)** | Ready cloud overlays — [Huawei CCE](examples/huawei-cce/) · [AWS EKS](examples/aws-eks/). Each includes its required `ReadWriteMany` StorageClass + a prerequisites README. |
 | **[docs/cdn.md](docs/cdn.md)** | **CDN file delivery** (optional): *why* it's needed, architecture, step-by-step CDN console setup, and operations/troubleshooting |
 | **[docs/releasing.md](docs/releasing.md)** | How CI builds/publishes the image and chart — tag scheme, rolling aliases, versioning |
-| **[local/objectfs_cdntoken/](local/objectfs_cdntoken/README.md)** | The provider-neutral CDN token-auth signer plugin (how it extends ObjectFS, supported CDNs) |
+| **[moodle-local_objectfs_cdn](https://github.com/rahadiangg/moodle-local_objectfs_cdn)** | The provider-neutral CDN signer plugin — a **separate repo**, cloned into the image at a pinned tag (how it extends ObjectFS, supported CDNs, install) |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Dev setup, running tests, conventions |
 
 ## Good to know

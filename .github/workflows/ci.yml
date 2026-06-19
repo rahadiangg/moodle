@@ -85,12 +85,13 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          target: runtime          # last stage is 'test'; pin runtime so we smoke the prod stage
+          target: runtime          # the only/last stage — smoke the prod build
           platforms: linux/amd64
           push: false
           load: true
           tags: moodle:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: PHPUnit (CDN signer plugin)
-        run: bash scripts/run-plugin-tests.sh
+        # The CDN signer plugin (local_objectfs_cdn) is built & PHPUnit-tested in its
+        # own repo's CI; here the Dockerfile's build-time `test -f` checks confirm it
+        # was cloned and baked correctly.

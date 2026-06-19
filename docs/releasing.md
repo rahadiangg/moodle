@@ -29,8 +29,11 @@ Format: `<moodle-version>-r<rev>`
   Dockerfile change, plugin bump, or base-OS CVE rebuild. (SemVer build metadata
   uses `+`, which Docker tags forbid, hence `-rN`.)
 
-The single image always carries the CDN signer plugin (inert unless the chart
-enables it) — there is **no `-cdntoken` variant**.
+The single image always carries the CDN signer plugin — cloned from its own repo
+([`moodle-local_objectfs_cdn`](https://github.com/rahadiangg/moodle-local_objectfs_cdn))
+at the pinned `CDNPLUGIN_REF` tag in the `Dockerfile`, inert unless the chart enables
+it. There is **no separate CDN image variant**. Shipping a new plugin version is a
+`CDNPLUGIN_REF` bump + an `-r<rev>` image release.
 
 ### Rolling aliases (advance-only)
 
