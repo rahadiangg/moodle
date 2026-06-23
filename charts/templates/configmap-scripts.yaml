@@ -81,18 +81,32 @@ data:
   wait-for-schema.sh: |
     #!/bin/sh
     # Gate web/cron pods until the DB schema exists (the migrate Job has run).
-    # Uses the pgsql extension (pg_connect) — the image ships pgsql, NOT pdo_pgsql.
+    # DB_TYPE-aware: pgsql uses the pgsql extension (pg_connect), mysqli/mariadb use
+    # the mysqli extension. The image ships both (pgsql + mysqli), NOT the pdo_*.
     # No Moodle bootstrap (config.php does not exist yet in an init container).
     set -u
-    echo "wait-for-schema: waiting for ${DB_HOST}:${DB_PORT} table ${DB_PREFIX}config ..."
+    echo "wait-for-schema: waiting for ${DB_HOST}:${DB_PORT} table ${DB_PREFIX}config (type=${DB_TYPE:-pgsql}) ..."
     until php -r '
-      $h=getenv("DB_HOST"); $p=getenv("DB_PORT"); if($p==="") $p="5432";
+      $type=getenv("DB_TYPE") ?: "pgsql";
+      $h=getenv("DB_HOST"); $p=getenv("DB_PORT");
       $d=getenv("DB_NAME"); $u=getenv("DB_USER"); $w=getenv("DB_PASS"); $pre=getenv("DB_PREFIX");
-      $c=@pg_connect("host=$h port=$p dbname=$d user=$u password=$w connect_timeout=5");
-      if(!$c){ exit(1); }
-      $r=@pg_query($c, "SELECT to_regclass(\x27".$pre."config\x27)");
-      if(!$r){ exit(1); }
-      exit(pg_fetch_result($r,0,0) ? 0 : 1);
+      $tbl=$pre."config";
+      if($type==="pgsql"){
+        if($p==="") $p="5432";
+        $c=@pg_connect("host=$h port=$p dbname=$d user=$u password=$w connect_timeout=5");
+        if(!$c){ exit(1); }
+        $r=@pg_query($c, "SELECT to_regclass(\x27".$tbl."\x27)");
+        if(!$r){ exit(1); }
+        exit(pg_fetch_result($r,0,0) ? 0 : 1);
+      } else {
+        if($p==="") $p="3306";
+        mysqli_report(MYSQLI_REPORT_OFF);
+        $c=@mysqli_connect($h,$u,$w,$d,(int)$p);
+        if(!$c){ exit(1); }
+        $r=@mysqli_query($c, "SELECT 1 FROM information_schema.tables WHERE table_schema=\x27".$d."\x27 AND table_name=\x27".$tbl."\x27 LIMIT 1");
+        if(!$r){ exit(1); }
+        exit(mysqli_num_rows($r) ? 0 : 1);
+      }
     '; do
       echo "wait-for-schema: not ready, retrying in 5s"
       sleep 5

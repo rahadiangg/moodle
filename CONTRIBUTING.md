@@ -18,11 +18,13 @@ docs, examples for other clouds).
 helm lint charts -f <(echo 'auth: {dbPassword: x, adminPassword: x, s3AccessKey: x, s3SecretKey: x}')
 helm template moodle charts -f my-values.yaml
 
-# Build the image (from repo root).
+# Build the image (from repo root). Add --platform linux/arm64 to cross-build on a Mac.
 docker build -t moodle:dev .
 
-# Local end-to-end: throwaway Postgres + Redis + MinIO (S3 stand-in)
-# — see charts/README.md "Local end-to-end test".
+# Local end-to-end matrix (lint/template for pgsql|mysqli|mariadb, arm64 build,
+# in-cluster install + helm test vs MySQL and Postgres):
+bash scripts/validate-local.sh
+# Manual variant: throwaway Postgres/MySQL + Redis + MinIO — see charts/README.md "Try it locally".
 
 # The CDN signer plugin (local_objectfs_cdn) is a separate repo with its own
 # PHPUnit suite + CI: https://github.com/rahadiangg/moodle-local_objectfs_cdn
@@ -31,7 +33,7 @@ docker build -t moodle:dev .
 Before opening a PR:
 - `helm lint charts` passes.
 - `helm template` renders across the toggles you touched (e.g. `objectfs.enabled`,
-  `ingress.enabled`, `service.type=LoadBalancer`).
+  `ingress.enabled`, `service.type=LoadBalancer`, `externalDatabase.type=mysqli|mariadb`).
 - Changing the CDN signer means a PR to its own repo
   ([moodle-local_objectfs_cdn](https://github.com/rahadiangg/moodle-local_objectfs_cdn));
   to ship it here, bump `CDNPLUGIN_REF` in the `Dockerfile`.

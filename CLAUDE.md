@@ -39,9 +39,9 @@ There is no chart-side test framework beyond `helm lint`/`helm template` and `he
 ## Architecture
 
 ### Runtime topology (what the chart deploys)
-- **web** Deployment — serves the site, scales via HPA. Each pod opens up to `php.maxChildren` DB connections, so peak ≈ `autoscaling.maxReplicas × php.maxChildren`. At scale, front PostgreSQL with a transaction-mode pooler (PgBouncer) and point `externalDatabase.host` at it.
+- **web** Deployment — serves the site, scales via HPA. Each pod opens up to `php.maxChildren` DB connections, so peak ≈ `autoscaling.maxReplicas × php.maxChildren`. At scale, front the database with a transaction-mode pooler (PgBouncer for PostgreSQL; ProxySQL/MaxScale for MySQL/MariaDB) and point `externalDatabase.host` at it.
 - **cron** Deployment — always exactly one replica; runs Moodle scheduled tasks.
-- Backing services are **external and user-provided**: PostgreSQL 13+, Redis 6+ (sessions + MUC cache), an S3-compatible bucket (optional, `objectfs.enabled`), and a **required `ReadWriteMany` volume** for `moodledata` (needed even when ObjectFS is on).
+- Backing services are **external and user-provided**: a database (PostgreSQL 13+, MySQL 8.0+, or MariaDB 10.6+; selected via `externalDatabase.type`), Redis 6+ (sessions + MUC cache), an S3-compatible bucket (optional, `objectfs.enabled`), and a **required `ReadWriteMany` volume** for `moodledata` (needed even when ObjectFS is on).
 
 ### The split that matters: baked code vs. runtime settings
 Plugin **code** is baked into the image at build time (reproducible, survives autoscale, no GitHub dependency at pod start). Plugin **settings** (bucket, keys, endpoint, CDN config) are written into the Moodle DB at deploy time by Helm hook Jobs running `moosh`. When changing ObjectFS/CDN behavior, decide which half you're touching — `Dockerfile` for code, `charts/templates/configmap-scripts.yaml` + `configmap-env.yaml` for settings.
@@ -59,7 +59,7 @@ If migration fails the upgrade stops and old pods keep running.
 Mounted at `/scripts`, **static** (no Helm templating inside the shell bodies — driven entirely by env vars, identical everywhere), busybox-safe:
 - `post-configure.sh` — runs on **every** pod via `POST_CONFIGURE_COMMANDS` after `config.php` is generated. Idempotently inserts `$CFG` overrides (node-local cache/temp dirs, and `alternative_file_system_class` when ObjectFS/CDN is on) above the `lib/setup.php` require. Marker-guarded; refuses to start if the anchor is missing.
 - `objectfs-configure.sh` — runs **once** in the configure Job; `moosh config-set` for all ObjectFS + CDN settings. Switches the active `filesystem` class **last**, after all settings exist.
-- `wait-for-schema.sh` — the init-container gate; uses the `pgsql` extension (image ships `pgsql`, not `pdo_pgsql`) and no Moodle bootstrap (config.php doesn't exist yet).
+- `wait-for-schema.sh` — the init-container gate; DB_TYPE-aware (the `pgsql` extension for `pgsql`, the `mysqli` extension for `mysqli`/`mariadb` — image ships both, not the `pdo_*` variants) and no Moodle bootstrap (config.php doesn't exist yet).
 
 ### CDN signer plugin (external repo `local_objectfs_cdn`, baked at `local/objectfs_cdn/`)
 Lives in its own repo ([moodle-local_objectfs_cdn](https://github.com/rahadiangg/moodle-local_objectfs_cdn)), cloned into the image by the `Dockerfile` at the pinned `CDNPLUGIN_REF` tag. Provider-neutral Moodle local plugin for **Method-A token-auth** signed CDN URLs over a private bucket. It does **not** fork ObjectFS — `classes/file_system.php` subclasses `\tool_objectfs\s3_file_system` and swaps in `classes/client.php`, which overrides `generate_presigned_url()` to emit a CDN signed URL instead of an S3 presigned one. On any misconfig the signer throws and ObjectFS falls back to streaming through PHP (downloads degrade, don't break).

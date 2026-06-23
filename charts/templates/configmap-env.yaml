@@ -28,18 +28,24 @@ data:
   # Web-UI hardening: disable the dashboard plugin installer (post-configure.sh reads this)
   DISABLE_PLUGIN_INSTALLER: {{ ternary "1" "0" .Values.moodle.disablePluginInstaller | quote }}
 
-  # Database (web/cron point at the pooler; migrate Job overrides DB_HOST)
-  DB_TYPE: "pgsql"
+  {{- include "moodle.validateDatabase" . }}
+  {{- $dbType := include "moodle.dbType" . }}
+  # Database (web/cron point at the pooler; migrate Job overrides DB_HOST).
+  # DB_TYPE selects the image driver: pgsql (default) | mysqli | mariadb.
+  DB_TYPE: {{ $dbType | quote }}
   DB_HOST: {{ .Values.externalDatabase.host | quote }}
-  DB_PORT: {{ .Values.externalDatabase.port | quote }}
+  DB_PORT: {{ include "moodle.dbPort" (dict "type" $dbType "port" .Values.externalDatabase.port) | quote }}
   DB_NAME: {{ .Values.externalDatabase.name | quote }}
   DB_USER: {{ .Values.externalDatabase.user | quote }}
   DB_PREFIX: {{ .Values.externalDatabase.prefix | quote }}
+  {{- if eq $dbType "pgsql" }}
+  # PgBouncer/transaction-pooler tuning — PostgreSQL-only; omitted for mysqli/mariadb.
   DB_FETCHBUFFERSIZE: {{ .Values.externalDatabase.fetchBufferSize | quote }}
   DB_DBHANDLEOPTIONS: {{ .Values.externalDatabase.dbHandleOptions | quote }}
+  {{- end }}
   {{- if .Values.externalDatabase.readReplica.enabled }}
   DB_HOST_REPLICA: {{ .Values.externalDatabase.readReplica.host | quote }}
-  DB_PORT_REPLICA: {{ .Values.externalDatabase.readReplica.port | quote }}
+  DB_PORT_REPLICA: {{ include "moodle.dbPort" (dict "type" $dbType "port" .Values.externalDatabase.readReplica.port) | quote }}
   DB_USER_REPLICA: {{ .Values.externalDatabase.readReplica.user | default .Values.externalDatabase.user | quote }}
   {{- end }}
 

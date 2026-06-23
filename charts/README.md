@@ -5,8 +5,9 @@ specifics (load balancer, storage class, registry, object-store endpoint) are se
 values and annotations, never special template logic.
 
 It runs a scalable **web** Deployment, a single **cron** Deployment, and connects to a
-**PostgreSQL** database, a **Redis** cache, an optional **S3-compatible** object store, and a
-shared **ReadWriteMany** volume. Files are offloaded to object storage by the bundled
+**database** (PostgreSQL, MySQL, or MariaDB — `externalDatabase.type`), a **Redis** cache, an
+optional **S3-compatible** object store, and a shared **ReadWriteMany** volume. Files are
+offloaded to object storage by the bundled
 [Catalyst ObjectFS](https://github.com/catalyst/moodle-tool_objectfs) plugin.
 
 Image: `../Dockerfile` (`erseco/alpine-moodle:v4.5.11` + ObjectFS + local_aws).
@@ -15,7 +16,8 @@ Image: `../Dockerfile` (`erseco/alpine-moodle:v4.5.11` + ObjectFS + local_aws).
 
 You need:
 - Kubernetes 1.28+ with a **ReadWriteMany** StorageClass (NFS, CephFS, EFS, Filestore, SFS Turbo…).
-- A **PostgreSQL 13+** database and a **Redis 6+** instance (managed or in-cluster).
+- A database — **PostgreSQL 13+**, **MySQL 8.0+**, or **MariaDB 10.6+** (set `externalDatabase.type`;
+  MySQL/MariaDB databases must use the `utf8mb4` charset) — and a **Redis 6+** instance (managed or in-cluster).
 - An **S3-compatible bucket** if you enable object storage (`objectfs.enabled`).
 - An **image** — use the published `docker.io/rahadiangg/moodle` (CI builds it; see
   [../docs/releasing.md](../docs/releasing.md)) or build your own from the repo root:
@@ -84,7 +86,8 @@ Object storage is optional: set `objectfs.enabled=false` to keep all files on th
 
 ## Try it locally
 
-Spin up throwaway Postgres + Redis + MinIO (a local S3) and point the chart at them:
+Spin up throwaway Postgres (or MySQL/MariaDB) + Redis + MinIO (a local S3) and point the
+chart at them. For PostgreSQL (the default):
 
 ```bash
 helm install moodle . \
@@ -98,14 +101,23 @@ helm install moodle . \
   --set auth.s3AccessKey=... --set auth.s3SecretKey=...
 ```
 
+For MySQL/MariaDB, add `--set externalDatabase.type=mysqli` (or `mariadb`) and point
+`externalDatabase.host`/`install_db.host` at the MySQL service (port auto-defaults to 3306;
+the database must be created with the `utf8mb4` charset).
+
+The repo ships a scripted local matrix (lint/template for all DB types, an arm64 image build,
+and an in-cluster install + `helm test` against MySQL **and** Postgres) — see
+[`../scripts/validate-local.sh`](../scripts/README.md).
+
 Then upload a file in Moodle — it should appear in the MinIO bucket.
 
 ## Tuning for large deployments (optional)
 
 Skip this unless you're running at scale. Each web pod opens up to `php.maxChildren`
 database connections, so peak connections ≈ `autoscaling.maxReplicas × php.maxChildren`.
-If that exceeds your database's `max_connections`, put a transaction-mode pooler (e.g.
-PgBouncer) in front of PostgreSQL and point `externalDatabase.host` at it. Keep:
+If that exceeds your database's `max_connections`, put a transaction-mode pooler in front of
+the database (PgBouncer for PostgreSQL; ProxySQL/MaxScale for MySQL/MariaDB) and point
+`externalDatabase.host` at it. Keep:
 
 ```
 pooler pool_size × pooler_instances  <  DB max_connections − ~50 reserve

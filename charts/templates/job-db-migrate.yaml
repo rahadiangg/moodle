@@ -49,12 +49,14 @@ spec:
               value: "false"
             - name: POST_CONFIGURE_COMMANDS
               value: ""                 # don't touch config.php here
-            - name: DB_HOST            # DIRECT to RDS, bypass PgBouncer
+            - name: DB_HOST            # DIRECT to the DB, bypass any pooler
               value: {{ .Values.install_db.host | quote }}
             - name: DB_PORT
-              value: {{ .Values.install_db.port | quote }}
-            - name: DB_DBHANDLEOPTIONS
+              value: {{ include "moodle.dbPort" (dict "type" (include "moodle.dbType" .) "port" .Values.install_db.port) | quote }}
+            {{- if eq (include "moodle.dbType" .) "pgsql" }}
+            - name: DB_DBHANDLEOPTIONS  # PgBouncer/pgsql-only flag
               value: "false"
+            {{- end }}
             {{- include "moodle.secretEnv" . | nindent 12 }}
           resources:
             {{- toYaml .Values.install.resources | nindent 12 }}

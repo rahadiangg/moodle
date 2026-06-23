@@ -70,6 +70,8 @@ jobs:
             "sizethreshold-explicit|--set auth.existingSecret=ext --set objectfs.delivery.method=tokena --set objectfs.delivery.tokena.domain=cdn.example.com --set objectfs.sizeThreshold=0"
             "ingress-on|--set auth.existingSecret=ext --set ingress.enabled=true"
             "service-lb|--set auth.existingSecret=ext --set service.type=LoadBalancer"
+            "db-mysqli|--set auth.existingSecret=ext --set externalDatabase.type=mysqli"
+            "db-mariadb|--set auth.existingSecret=ext --set externalDatabase.type=mariadb"
           )
           for s in "${scenarios[@]}"; do
             name="${s%%|*}"; flags="${s#*|}"

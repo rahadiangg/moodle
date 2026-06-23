@@ -99,32 +99,35 @@ install:
     limits:   { memory: "3Gi" }
 
 # -----------------------------------------------------------------------------
-# External database — PostgreSQL (managed service or in-cluster).
-# Web/cron reach it (optionally through a transaction-mode pooler like PgBouncer).
-# The migrate Job bypasses the pooler (install_db.host) — schema migration breaks
-# under transaction pooling.
+# External database — PostgreSQL (default), MySQL, or MariaDB (managed or in-cluster).
+# Web/cron reach it (optionally through a transaction-mode pooler: PgBouncer for
+# PostgreSQL; ProxySQL/MaxScale for MySQL/MariaDB). The migrate Job bypasses the
+# pooler (install_db.host) — schema migration breaks under transaction pooling.
+# Supported versions: PostgreSQL 13+, MySQL 8.0+, MariaDB 10.6+.
 # -----------------------------------------------------------------------------
 externalDatabase:
-  host: "postgres"                    # DB host or PgBouncer service
-  port: 5432
+  type: "pgsql"                       # pgsql (default) | mysqli | mariadb — -> DB_TYPE (image driver)
+  host: "postgres"                    # DB host or pooler service
+  port: ""                            # blank = auto by type (5432 pgsql / 3306 mysqli|mariadb)
   name: "moodle"
   user: "moodle"
   prefix: "mdl_"
   existingSecret: ""                  # keys: db-password (+ db-password-replica)
-  # Transaction-mode pooler flags (set both true only when `host` is a txn pooler):
+  # Transaction-mode pooler flags — PostgreSQL/PgBouncer only (ignored for mysqli/mariadb).
+  # Set both true only when `host` is a txn-mode PgBouncer.
   fetchBufferSize: 0                  # -> DB_FETCHBUFFERSIZE (0 for PgBouncer txn mode)
   dbHandleOptions: false              # -> DB_DBHANDLEOPTIONS (true for PgBouncer txn mode)
   # Read replica (reads routed here via $CFG->dboptions['readonly']).
   readReplica:
     enabled: false
     host: ""
-    port: 5432
+    port: ""                          # blank = auto by type (see above)
     user: ""                          # falls back to user if empty
 
 # Direct-to-DB coordinates for the migrate Job (NOT the pooler).
 install_db:
   host: "postgres"
-  port: 5432
+  port: ""                            # blank = auto by type (5432 pgsql / 3306 mysqli|mariadb)
 
 # -----------------------------------------------------------------------------
 # External Redis — single instance (managed service or in-cluster).

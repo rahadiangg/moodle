@@ -183,6 +183,37 @@ imagePullSecrets:
 {{- end }}
 {{- end -}}
 
+{{/*
+Database engine helpers.
+The image driver is selected by externalDatabase.type -> DB_TYPE. PostgreSQL stays
+the default; mysqli/mariadb are first-class. moodle.isMysqlFamily returns "true"/""
+so callers can branch with `if`.
+*/}}
+{{- define "moodle.dbType" -}}
+{{- .Values.externalDatabase.type | default "pgsql" -}}
+{{- end -}}
+{{- define "moodle.isMysqlFamily" -}}
+{{- $t := include "moodle.dbType" . -}}
+{{- if or (eq $t "mysqli") (eq $t "mariadb") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+Effective DB port: explicit value wins; otherwise default by engine
+(3306 for mysqli/mariadb, 5432 for pgsql). Call with a dict:
+  (dict "type" <type> "port" <port>)
+so the same logic serves the primary, the read replica, and the migrate Job.
+*/}}
+{{- define "moodle.dbPort" -}}
+{{- $port := .port -}}
+{{- if $port -}}
+{{- $port -}}
+{{- else if or (eq .type "mysqli") (eq .type "mariadb") -}}
+3306
+{{- else -}}
+5432
+{{- end -}}
+{{- end -}}
+
 {{/* wait-for-schema init container — gates web/cron until the migrate Job ran */}}
 {{- define "moodle.waitForSchemaInit" -}}
 - name: wait-for-schema
@@ -205,6 +236,19 @@ imagePullSecrets:
 {{- define "moodle.fpmPingExec" -}}
 exec:
   command: ["sh", "-c", "curl -fsS http://127.0.0.1:8080/fpm-ping"]
+{{- end -}}
+
+{{/*
+Validate the database engine selection. Rendered for its side effects (fail) from
+configmap-env.yaml (which always renders), so a typo'd externalDatabase.type is
+caught at template/lint time instead of at pod boot.
+*/}}
+{{- define "moodle.validateDatabase" -}}
+{{- $t := include "moodle.dbType" . -}}
+{{- $valid := list "pgsql" "mysqli" "mariadb" -}}
+{{- if not (has $t $valid) -}}
+{{- fail (printf "externalDatabase.type must be one of %v, got %q." $valid $t) -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

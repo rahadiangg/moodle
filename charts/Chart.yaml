@@ -7,8 +7,8 @@ name: moodle-chart
 description: >-
   Moodle 4.5 LTS for Kubernetes — stateless web tier + single cron, ObjectFS to
   S3-compatible object storage, shared RWX dataroot, sessions/MUC on Redis,
-  external PostgreSQL. Cloud-agnostic (tested on Huawei Cloud CCE). Lean
-  alternative to the Bitnami chart.
+  external database (PostgreSQL, MySQL, or MariaDB). Cloud-agnostic (tested on
+  Huawei Cloud CCE + TaurusDB). Lean alternative to the Bitnami chart.
 type: application
 # Chart version (SemVer) — bump on chart changes. MAJOR tracks the Moodle line:
 # 1.x targets Moodle 4.5, a future 2.x will target Moodle 5.x. See docs/releasing.md.
@@ -29,4 +29,5 @@ keywords:
 # maintainers:
 #   - name: your-name
 #     url: https://github.com/your-name
-# No subcharts: PostgreSQL, Redis and any connection pooler are external.
+# No subcharts: the database (PostgreSQL/MySQL/MariaDB), Redis and any connection
+# pooler are external.
