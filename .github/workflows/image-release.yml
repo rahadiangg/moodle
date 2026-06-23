@@ -85,7 +85,9 @@ jobs:
 
           echo "moodle=$MOODLE"  >> "$GITHUB_OUTPUT"
           echo "ver=$VER"        >> "$GITHUB_OUTPUT"
-          { echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          # Single-line, space-separated — multiline job outputs don't survive
+          # cross-job `needs.*.outputs` passing. Image tags never contain spaces.
+          echo "tags=$(printf '%s' "$tags" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
           echo "Will publish:"; echo "$tags"
 
       - uses: docker/setup-buildx-action@v3
@@ -200,9 +202,10 @@ jobs:
           TAGS: ${{ needs.prepare.outputs.tags }}
         run: |
           set -euo pipefail
-          # -t <ref> for each computed tag/alias (TAGS is newline-separated).
+          # -t <ref> for each computed tag/alias (TAGS is space-separated).
           tflags=()
-          while IFS= read -r t; do [ -n "$t" ] && tflags+=("-t" "$t"); done <<< "$TAGS"
+          # shellcheck disable=SC2086  # intentional word-split; tags have no spaces
+          for t in $TAGS; do tflags+=("-t" "$t"); done
           # <repo>@sha256:<digest> for each per-arch build.
           srcs=()
           for f in *; do srcs+=("${IMAGE}@sha256:${f}"); done
