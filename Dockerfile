@@ -117,10 +117,12 @@ ENV PHP_FPM_PM=ondemand \
 
 USER nobody
 
-# CI builds/pushes this (multi-arch) on an `image/v<moodle>-r<rev>` tag — see
-# docs/releasing.md. Manual build from the project root (cross-build from arm64
-# Macs). Huawei SWR rejects buildx attestation manifests, so disable them there:
-#   docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+# CI builds/pushes this as a MULTI-ARCH manifest (linux/amd64 + linux/arm64) on an
+# `image/v<moodle>-r<rev>` tag — each arch builds natively, then a merge job
+# assembles the manifest list. See docs/releasing.md. Manual build from the project
+# root (on Apple Silicon, --platform linux/arm64 builds natively). Huawei SWR rejects
+# buildx attestation manifests, so disable them there:
+#   docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
 #     -t <registry>/moodle:4.5.11-r1 --push .
 #
 # The CDN signer plugin is developed and tested in its own repo

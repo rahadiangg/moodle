@@ -1,7 +1,7 @@
-# PR / push validation — lint, render, build (no push), PHPUnit.
-# Releases (image/*, chart/*) are separate; see docs/releasing.md. This gate runs
-# so tags only ever publish already-validated code. Jobs are scoped by path so a
-# chart-only change skips the image build and vice-versa.
+# PR / push validation — lint + render (all DB types) and a no-push image build on
+# BOTH amd64 and arm64 (native runners) so arch- or DB-specific breakage is caught
+# before a release tag. Releases (image/*, chart/*) are separate; see docs/releasing.md.
+# Jobs are scoped by path so a chart-only change skips the image build and vice-versa.
 name: ci
 
 on:
@@ -46,11 +46,16 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.3
-      - name: helm lint
+      - name: helm lint (default pgsql + mysqli)
         run: |
-          helm lint charts \
-            --set auth.dbPassword=x --set auth.adminPassword=x \
-            --set auth.s3AccessKey=x --set auth.s3SecretKey=x
+          for t in pgsql mysqli; do
+            echo "::group::lint type=$t"
+            helm lint charts \
+              --set auth.dbPassword=x --set auth.adminPassword=x \
+              --set auth.s3AccessKey=x --set auth.s3SecretKey=x \
+              --set externalDatabase.type=$t
+            echo "::endgroup::"
+          done
       - name: helm template across feature toggles
         run: |
           set -euo pipefail
@@ -65,6 +70,9 @@ jobs:
             "sizethreshold-explicit|--set auth.existingSecret=ext --set objectfs.delivery.method=tokena --set objectfs.delivery.tokena.domain=cdn.example.com --set objectfs.sizeThreshold=0"
             "ingress-on|--set auth.existingSecret=ext --set ingress.enabled=true"
             "service-lb|--set auth.existingSecret=ext --set service.type=LoadBalancer"
+            "db-mysqli|--set auth.existingSecret=ext --set externalDatabase.type=mysqli"
+            "db-mariadb|--set auth.existingSecret=ext --set externalDatabase.type=mariadb"
+            "db-mysqli-replica|--set auth.existingSecret=ext --set externalDatabase.type=mysqli --set externalDatabase.readReplica.enabled=true --set externalDatabase.readReplica.host=ro"
           )
           for s in "${scenarios[@]}"; do
             name="${s%%|*}"; flags="${s#*|}"
@@ -77,21 +85,27 @@ jobs:
   image:
     needs: changes
     if: ${{ needs.changes.outputs.image == 'true' }}
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }   # native — catch arm64 build breakage on PRs
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Build runtime image (amd64, no push)
+      - name: Build runtime image (${{ matrix.arch }}, no push)
         uses: docker/build-push-action@v6
         with:
           context: .
           target: runtime          # the only/last stage — smoke the prod build
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           push: false
           load: true
-          tags: moodle:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: moodle:ci-${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
         # The CDN signer plugin (local_objectfs_cdn) is built & PHPUnit-tested in its
         # own repo's CI; here the Dockerfile's build-time `test -f` checks confirm it
         # was cloned and baked correctly.

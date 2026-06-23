@@ -1,0 +1,101 @@
+# =============================================================================
+# Huawei Cloud — Moodle on TaurusDB (MySQL 8.0-compatible) example overlay.
+# Same generic chart knobs as examples/huawei-cce/, but the database is TaurusDB
+# (GaussDB(for MySQL)) instead of RDS for PostgreSQL. The only DB-specific change
+# is externalDatabase.type: mysqli — no provider-specific template logic exists.
+#   helm upgrade --install moodle charts -n moodle -f examples/huawei-taurusdb/values.yaml
+# Committed to git: NO secrets here (use auth.existingSecret / existingSecret).
+# PREREQS (see README.md in this folder): create the database with utf8mb4, and
+# (for files) pre-create an SFS Turbo filesystem + the subpath StorageClass.
+# =============================================================================
+
+image:
+  repository: swr.ap-southeast-4.myhuaweicloud.com/REPLACE_ORG/moodle
+  tag: "4.5.11-r1"
+  pullSecrets: [default-secret]        # CCE auto-injects 'default-secret' for SWR pulls
+
+site:
+  url: "https://moodle.example.com"
+  name: "Moodle"
+
+php:
+  pm: static
+  maxChildren: 100
+
+# One catch-all Secret holds every credential; the chart creates none.
+#   kubectl create secret generic moodle-secrets \
+#     --from-literal=db-password=... --from-literal=redis-password=... \
+#     --from-literal=admin-password=... \
+#     --from-literal=s3-access-key=... --from-literal=s3-secret-key=...
+auth:
+  existingSecret: "moodle-secrets"
+
+# TaurusDB (MySQL 8.0-compatible). type=mysqli selects the image's mysqli driver.
+# port left blank => auto 3306. Front with ProxySQL/MaxScale if you outgrow direct
+# connections; then point host at the pooler and keep install_db.host on the DB.
+externalDatabase:
+  type: "mysqli"
+  host: "REPLACE_TAURUSDB_ENDPOINT"      # TaurusDB proxy/primary endpoint
+  # port: ""                             # blank = 3306 (auto for mysqli/mariadb)
+  name: "moodle"                         # must exist, created with utf8mb4 (see README)
+  user: "moodle"
+  readReplica:
+    enabled: false
+    host: "REPLACE_TAURUSDB_REPLICA_ENDPOINT"
+
+install_db:                              # migrate Job target (bypass any pooler)
+  host: "REPLACE_TAURUSDB_ENDPOINT"
+  # port: ""                             # blank = 3306
+
+# DCS Redis (Primary/Standby, floating IP). Set maxmemory-policy = noeviction.
+externalRedis:
+  host: "REPLACE_DCS_REDIS_HOST"
+
+# ObjectFS -> Huawei OBS. The public OBS hostname resolves to an internal VPC IP.
+objectfs:
+  enabled: true
+  bucket: "REPLACE_OBS_BUCKET"
+  region: "ap-southeast-4"
+  endpoint: "https://obs.ap-southeast-4.myhuaweicloud.com"
+  sizeThreshold: 1048576
+  delivery:
+    method: tokena
+    minFileSize: 0
+    whitelist: "*"
+    tokena:
+      domain: "REPLACE_CDN_DOMAIN"
+      validity: 1800
+      algorithm: "sha256"
+
+# Shared moodledata on SFS Turbo (RWX) — same as the huawei-cce example.
+persistence:
+  storageClass: "csi-sfsturbo-subpath"
+  accessMode: ReadWriteMany
+  size: 500Gi
+
+ingress:
+  enabled: true
+  className: "cce"
+  annotations:
+    kubernetes.io/elb.class: "performance"
+    kubernetes.io/elb.id: "REPLACE_ELB_ID"
+    kubernetes.io/elb.health-check-flag: "on"
+    kubernetes.io/elb.health-check-option: '{"protocol":"HTTP","path":"/login/index.php"}'
+  hosts:
+    - host: "moodle.example.com"
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: "moodle-tls"
+      hosts: ["moodle.example.com"]
+
+autoscaling:
+  enabled: true
+  minReplicas: 4
+  maxReplicas: 40
+  targetCPUUtilizationPercentage: 60
+
+pdb:
+  enabled: true
+  minAvailable: "75%"

@@ -7,9 +7,9 @@ Two deliverables ship on **independent clocks**, each from its own git tag:
 | Image       | `image/v<moodle>-r<rev>` | `image-release.yml`  | `docker.io/rahadiangg/moodle`               |
 | Helm chart  | `chart/v<semver>`        | `chart-release.yml`  | `oci://docker.io/rahadiangg/moodle-chart`   |
 
-Every push/PR (no tag) runs `ci.yml` — lint, render, build (no push) — so tags only
-ever release already-validated code. (The CDN plugin's PHPUnit suite runs in its own
-repo's CI, not here.)
+Every push/PR (no tag) runs `ci.yml` — lint + render (across DB types) and a no-push
+image build on **both amd64 and arm64** (native runners) — so tags only ever release
+already-validated code. (The CDN plugin's PHPUnit suite runs in its own repo's CI, not here.)
 
 ## Why image version ≠ chart version
 
@@ -84,7 +84,27 @@ Bump rules:
    tweaks); keeping its `ARG MOODLE_IMAGE_TAG` default current is nice for local
    builds but not required for CI.
 2. Tag and push: `git tag image/v4.5.12-r0 && git push origin image/v4.5.12-r0`.
-3. CI builds amd64, pushes `4.5.12-r0` + advance-only aliases.
+3. CI builds a multi-arch manifest (amd64 + arm64) and pushes `4.5.12-r0` + advance-only aliases.
+
+### Multi-arch build (how `image-release.yml` works)
+
+The image is a **manifest list** covering `linux/amd64` + `linux/arm64`:
+
+1. **prepare** — validates the tag, computes the advance-only aliases, and runs two
+   guards: a **base-image preflight** (`erseco/alpine-moodle:v<moodle>` must publish
+   *both* arch manifests — this is why arm64 was unreliable before) and the
+   immutability guard (refuse to overwrite an existing `-r<rev>`).
+2. **build** (matrix) — each arch builds **natively** on its own runner
+   (`ubuntu-24.04` / `ubuntu-24.04-arm`, **no QEMU**) and pushes **by digest**.
+   `provenance`/`sbom` are **off** so the digests merge cleanly and the result is
+   also Huawei-SWR-compatible.
+3. **merge** — `docker buildx imagetools create` assembles the manifest list, tags it
+   with the immutable tag + aliases, and verifies the published manifest is multi-arch.
+
+> GitHub's `ubuntu-24.04-arm` hosted runners are free for **public** repos; private
+> repos must enable arm64 hosted runners. If unavailable, change the arm64 matrix leg
+> to a QEMU build (`docker/setup-qemu-action` + `platforms: linux/arm64` on `ubuntu-24.04`)
+> — keep the prepare preflight either way.
 
 **Bless it into the chart** (the manual link between the two clocks):
 

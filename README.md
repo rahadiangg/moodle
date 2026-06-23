@@ -24,7 +24,7 @@ can be offloaded to object storage so they don't fill up your disks.
      load balancer
           │
    ┌──────┴───────┐
-   │  web pods    │──── PostgreSQL (database)
+   │  web pods    │──── database (PostgreSQL / MySQL / MariaDB)
    │ (scalable)   │──── Redis (cache + sessions)
    └──────────────┘──── object storage (S3/MinIO/OBS, for files)
    ┌──────────────┐──┘  shared filesystem (RWX, for Moodle's data dir)
@@ -39,7 +39,7 @@ standard interface works — managed or self-hosted.
 
 | You need | Interface | Examples |
 |---|---|---|
-| **Database** | PostgreSQL 13+ | AWS RDS, Cloud SQL, Huawei RDS, or in-cluster Postgres |
+| **Database** | PostgreSQL 13+, MySQL 8.0+, or MariaDB 10.6+ | AWS RDS/Aurora, Cloud SQL, Huawei RDS/TaurusDB, or in-cluster |
 | **Cache + sessions** | Redis 6+ | ElastiCache, MemoryStore, Huawei DCS, or in-cluster Redis |
 | **Shared filesystem** | a `ReadWriteMany` volume | NFS, CephFS, AWS EFS, GCP Filestore, Huawei SFS / SFS Turbo |
 | **Object storage** *(optional)* | S3-compatible API | AWS S3, MinIO, Ceph, Huawei OBS |

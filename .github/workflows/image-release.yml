@@ -1,8 +1,12 @@
 # Image release — fires on a tag like `image/v4.5.11-r0`.
-# Builds the single Moodle+ObjectFS image (CDN signer baked in) for amd64, then
-# pushes the immutable tag plus advance-only rolling aliases (4.5.11, 4.5, 4) to
-# docker.io/rahadiangg/moodle. amd64-only matches the base image's primary arch and
-# Huawei CCE x86 nodes; no QEMU/arm64 emulation. See docs/releasing.md.
+# Builds the single Moodle+ObjectFS image (CDN signer baked in) as a MULTI-ARCH
+# manifest (linux/amd64 + linux/arm64) and pushes the immutable tag plus
+# advance-only rolling aliases (4.5.11, 4.5, 4) to docker.io/rahadiangg/moodle.
+#
+# Strategy (no QEMU): each arch builds NATIVELY on its own runner and pushes by
+# digest; a final merge job assembles the manifest list. provenance/sbom are off
+# so the digests merge cleanly into one list and the result is also Huawei-SWR
+# compatible (SWR rejects attestation manifests). See docs/releasing.md.
 name: image-release
 
 on:
@@ -21,8 +25,15 @@ env:
   IMAGE: docker.io/rahadiangg/moodle
 
 jobs:
-  release:
+  # ---------------------------------------------------------------------------
+  # Validate the tag, compute aliases, and run the edge-case guards ONCE.
+  # ---------------------------------------------------------------------------
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      moodle: ${{ steps.meta.outputs.moodle }}
+      ver: ${{ steps.meta.outputs.ver }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Check out (full history for tag-based alias computation)
         uses: actions/checkout@v4
@@ -85,6 +96,22 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Base-image preflight — require BOTH amd64 and arm64 manifests
+        # arm64 was once dropped because the base image's arm64 manifest was missing/
+        # inconsistent. Fail fast with a clear message instead of a broken release.
+        run: |
+          set -euo pipefail
+          base="erseco/alpine-moodle:v${{ steps.meta.outputs.moodle }}"
+          echo "Inspecting $base ..."
+          platforms="$(docker buildx imagetools inspect "$base" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}' 2>/dev/null || true)"
+          echo "Base platforms: ${platforms:-<none>}"
+          for want in linux/amd64 linux/arm64; do
+            case " $platforms " in
+              *" $want "*) ;;
+              *) echo "::error::Base image $base is missing a $want manifest — cannot build multi-arch. Pin MOODLE_IMAGE_TAG to a tag that publishes both, or fall back to QEMU for the missing arch."; exit 1 ;;
+            esac
+          done
+
       - name: Immutability guard — refuse to overwrite an existing immutable tag
         run: |
           set -euo pipefail
@@ -93,17 +120,105 @@ jobs:
             exit 1
           fi
 
-      - name: Build & push (amd64)
+  # ---------------------------------------------------------------------------
+  # Build each arch NATIVELY and push by digest (no tag yet).
+  # ---------------------------------------------------------------------------
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }   # GitHub-hosted native arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build & push by digest (${{ matrix.arch }})
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           target: runtime
-          platforms: linux/amd64
-          push: true
-          provenance: true
-          sbom: true
+          platforms: linux/${{ matrix.arch }}
+          provenance: false           # clean digests for manifest merge (+ SWR-compatible)
+          sbom: false
           build-args: |
-            MOODLE_IMAGE_TAG=v${{ steps.meta.outputs.moodle }}
-          tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            MOODLE_IMAGE_TAG=v${{ needs.prepare.outputs.moodle }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Export digest
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # Assemble the multi-arch manifest list and tag it with the aliases.
+  # ---------------------------------------------------------------------------
+  merge:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create & push manifest list (immutable tag + aliases)
+        working-directory: /tmp/digests
+        env:
+          TAGS: ${{ needs.prepare.outputs.tags }}
+        run: |
+          set -euo pipefail
+          # -t <ref> for each computed tag/alias (TAGS is newline-separated).
+          tflags=()
+          while IFS= read -r t; do [ -n "$t" ] && tflags+=("-t" "$t"); done <<< "$TAGS"
+          # <repo>@sha256:<digest> for each per-arch build.
+          srcs=()
+          for f in *; do srcs+=("${IMAGE}@sha256:${f}"); done
+          echo "Tags:  ${tflags[*]}"
+          echo "Srcs:  ${srcs[*]}"
+          docker buildx imagetools create "${tflags[@]}" "${srcs[@]}"
+
+      - name: Verify the published manifest is multi-arch
+        run: |
+          set -euo pipefail
+          ref="${IMAGE}:${{ needs.prepare.outputs.ver }}"
+          platforms="$(docker buildx imagetools inspect "$ref" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"
+          echo "Published $ref platforms: $platforms"
+          for want in linux/amd64 linux/arm64; do
+            case " $platforms " in
+              *" $want "*) ;;
+              *) echo "::error::Published manifest missing $want"; exit 1 ;;
+            esac
+          done

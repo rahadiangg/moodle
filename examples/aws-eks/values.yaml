@@ -21,8 +21,10 @@ site:
 auth:
   existingSecret: "moodle-secrets"   # db-password, redis-password, admin-password, s3-access-key, s3-secret-key
 
-# RDS for PostgreSQL
+# RDS/Aurora for PostgreSQL (default). For RDS/Aurora MySQL, set type: mysqli and
+# drop the ports (auto 3306); the database must use the utf8mb4 charset.
 externalDatabase:
+  # type: "pgsql"                     # pgsql (default) | mysqli | mariadb
   host: "REPLACE_RDS_ENDPOINT"
   port: 5432
   name: "moodle"
