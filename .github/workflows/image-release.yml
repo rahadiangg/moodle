@@ -77,18 +77,21 @@ jobs:
             [ "$cur" = "$mx" ]
           }
 
-          tags="${IMAGE}:${VER}"                                   # immutable, always
-          ismax "^${MAJOR}\.${MINOR}\.${PATCH}-r[0-9]+$" && tags+=$'\n'"${IMAGE}:${MOODLE}"
-          ismax "^${MAJOR}\.${MINOR}\.[0-9]+-r[0-9]+$"   && tags+=$'\n'"${IMAGE}:${MAJOR}.${MINOR}"
-          ismax "^${MAJOR}\.[0-9]+\.[0-9]+-r[0-9]+$"     && tags+=$'\n'"${IMAGE}:${MAJOR}"
+          # Emit BARE tag suffixes (no registry/repo prefix). The repo path embeds
+          # the Docker Hub username, which is a masked secret; GitHub scrubs any job
+          # output that contains a secret, which would empty `tags` across jobs. The
+          # merge job prepends ${IMAGE}: locally (where the env, not a secret-bearing
+          # output, supplies it). Space-separated — suffixes never contain spaces.
+          tags="${VER}"                                            # immutable, always
+          ismax "^${MAJOR}\.${MINOR}\.${PATCH}-r[0-9]+$" && tags+=" ${MOODLE}"
+          ismax "^${MAJOR}\.${MINOR}\.[0-9]+-r[0-9]+$"   && tags+=" ${MAJOR}.${MINOR}"
+          ismax "^${MAJOR}\.[0-9]+\.[0-9]+-r[0-9]+$"     && tags+=" ${MAJOR}"
           # No 'latest' — ambiguous once a second Moodle line exists.
 
-          echo "moodle=$MOODLE"  >> "$GITHUB_OUTPUT"
-          echo "ver=$VER"        >> "$GITHUB_OUTPUT"
-          # Single-line, space-separated — multiline job outputs don't survive
-          # cross-job `needs.*.outputs` passing. Image tags never contain spaces.
-          echo "tags=$(printf '%s' "$tags" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
-          echo "Will publish:"; echo "$tags"
+          echo "moodle=$MOODLE" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER"       >> "$GITHUB_OUTPUT"
+          echo "tags=$tags"     >> "$GITHUB_OUTPUT"
+          echo "Will publish (suffixes): $tags"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -202,10 +205,12 @@ jobs:
           TAGS: ${{ needs.prepare.outputs.tags }}
         run: |
           set -euo pipefail
-          # -t <ref> for each computed tag/alias (TAGS is space-separated).
+          # TAGS is space-separated bare suffixes; prefix each with the image repo
+          # locally (kept out of cross-job outputs because it embeds the masked
+          # Docker Hub username).
           tflags=()
-          # shellcheck disable=SC2086  # intentional word-split; tags have no spaces
-          for t in $TAGS; do tflags+=("-t" "$t"); done
+          # shellcheck disable=SC2086  # intentional word-split; suffixes have no spaces
+          for s in $TAGS; do tflags+=("-t" "${IMAGE}:${s}"); done
           # <repo>@sha256:<digest> for each per-arch build.
           srcs=()
           for f in *; do srcs+=("${IMAGE}@sha256:${f}"); done
